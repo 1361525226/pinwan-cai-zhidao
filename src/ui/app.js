@@ -114,6 +114,15 @@ function bindInput() {
         if (current && current.onTouchEnd) current.onTouchEnd(lastTouch);
         dirty = true;
     });
+
+    // 切后台时让当前屏幕自己处理（暂停计时、停动画）
+    platform.onHide(function () {
+        if (current && current.onHide) current.onHide();
+    });
+    platform.onShow(function () {
+        if (current && current.onShow) current.onShow();
+        dirty = true;
+    });
 }
 
 function loadLevels() {

@@ -52,13 +52,13 @@ AdManager.prototype.showRewarded = function (scene) {
     this._busy = true;
 
     return this._getRewarded(scene, unitId).then(function (entry) {
-        return showAndWait(entry.ad).then(function (ended) {
+        return self._play(entry).then(function (ended) {
             self._busy = false;
             if (ended) {
                 save.addStat('totalAds', 1);
                 return { ok: true };
             }
-            platform.showToast({ title: '看完广告才能领取奖励哦', icon: 'none' });
+            platform.showToast({ title: '广告未完成，请重试', icon: 'none' });
             return { ok: false, reason: 'not-finished' };
         });
     }).catch(function (err) {
@@ -82,12 +82,24 @@ AdManager.prototype._getRewarded = function (scene, unitId) {
         return Promise.reject(new Error('rewarded ad unsupported'));
     }
 
-    entry = { ad: ad };
+    entry = { ad: ad, pending: [] };
     this._rewarded[scene] = entry;
 
+    // 监听只注册一次：反复 show 每次重注册 onClose 会让监听器不断累积
+    function settleAll(ended) {
+        var list = entry.pending;
+        entry.pending = [];
+        for (var i = 0; i < list.length; i++) list[i](ended);
+    }
+
     ad.onError(function (err) {
-        // 只记录，具体降级在 showAndWait 的 reject 里处理
         console.warn('[ad] rewarded error', scene, err && err.errMsg);
+        settleAll(false);
+    });
+
+    ad.onClose(function (res) {
+        // 部分基础库版本 res 为 undefined，按"已看完"处理，否则用户会被误伤
+        settleAll(res && typeof res.isEnded === 'boolean' ? res.isEnded : true);
     });
 
     // 预加载，失败不阻塞（show 时会再试一次）
@@ -98,54 +110,39 @@ AdManager.prototype._getRewarded = function (scene, unitId) {
     return Promise.resolve(entry);
 };
 
-function showAndWait(ad) {
-    return new Promise(function (resolve, reject) {
-        var settled = false;
+/** 播一次，返回是否看完 */
+AdManager.prototype._play = function (entry) {
+    return new Promise(function (resolve) {
+        entry.pending.push(resolve);
 
-        function done(ended) {
-            if (settled) return;
-            settled = true;
-            resolve(ended);
+        function fail() {
+            var list = entry.pending;
+            entry.pending = [];
+            for (var i = 0; i < list.length; i++) list[i](false);
         }
 
+        var shown;
         try {
-            ad.onClose(function (res) {
-                // 部分基础库版本 res 为 undefined，按"已看完"处理，否则用户会被误伤
-                done(res && typeof res.isEnded === 'boolean' ? res.isEnded : true);
-            });
-        } catch (e) { /* ignore */ }
-
-        var p;
-        try {
-            p = ad.show();
+            shown = entry.ad.show();
         } catch (e) {
-            reject(e);
+            fail();
             return;
         }
 
-        if (p && typeof p.then === 'function') {
-            p.then(function () { /* 已弹出，等 onClose */ })
-                .catch(function () {
-                    // 未预加载成功时，重新 load 再 show 一次
-                    try {
-                        ad.load().then(function () {
-                            return ad.show();
-                        }).catch(function (e) {
-                            if (!settled) {
-                                settled = true;
-                                reject(e);
-                            }
-                        });
-                    } catch (e) {
-                        if (!settled) {
-                            settled = true;
-                            reject(e);
-                        }
-                    }
-                });
+        if (shown && typeof shown.then === 'function') {
+            shown.catch(function () {
+                // 未预加载成功时，重新 load 再 show 一次
+                try {
+                    entry.ad.load().then(function () {
+                        return entry.ad.show();
+                    }).catch(fail);
+                } catch (e) {
+                    fail();
+                }
+            });
         }
     });
-}
+};
 
 /**
  * 完成一张图后调用。内部按频控决定是否真的弹插屏。

@@ -12,6 +12,7 @@ module.exports = function (app) {
     var data = null;
     var rects = null;
     var doubled = false;
+    var adTimer = 0;
 
     function computeLayout() {
         var panelW = Math.min(app.W - 40, 330);
@@ -45,12 +46,22 @@ module.exports = function (app) {
             computeLayout();
 
             // 结算完成后再弹插屏，避免打断"揭晓"的爽感
-            setTimeout(function () {
+            adTimer = setTimeout(function () {
+                adTimer = 0;
                 app.ads.maybeShowInterstitial();
             }, 700);
         },
 
+        leave: function () {
+            if (adTimer) {
+                clearTimeout(adTimer);
+                adTimer = 0;
+            }
+        },
+
         draw: function (ctx) {
+            if (!rects) return;
+
             // 遮罩
             ctx.fillStyle = theme.color.mask;
             ctx.fillRect(0, 0, app.W, app.H);

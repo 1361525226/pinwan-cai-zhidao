@@ -107,5 +107,9 @@ module.exports = {
     onTouchStart: function (cb) { call('onTouchStart', [cb]); },
     onTouchMove: function (cb) { call('onTouchMove', [cb]); },
     onTouchEnd: function (cb) { call('onTouchEnd', [cb]); },
-    onTouchCancel: function (cb) { call('onTouchCancel', [cb]); }
+    onTouchCancel: function (cb) { call('onTouchCancel', [cb]); },
+
+    // —— 切前后台 ——（用于暂停计时，否则后台挂 10 分钟会把"用时"算进去）
+    onShow: function (cb) { call('onShow', [cb]); },
+    onHide: function (cb) { call('onHide', [cb]); }
 };

@@ -26,6 +26,8 @@ function create(level, options) {
 
         startedAt: now(),
         finishedAt: 0,
+        pausedAt: 0,
+        pausedTotal: 0,
         moves: 0,      // 成功落子次数
         wrong: 0,      // 点错次数
 
@@ -40,11 +42,26 @@ function create(level, options) {
 }
 
 function elapsedMs(s) {
-    var end = s.finishedAt || now();
-    return end - s.startedAt;
+    // 暂停中按暂停时刻算，避免把切后台的时间计入"用时"
+    var end = s.finishedAt || s.pausedAt || now();
+    return Math.max(0, end - s.startedAt - s.pausedTotal);
+}
+
+/** 切到后台时暂停计时 */
+function pause(s) {
+    if (s.finishedAt || s.pausedAt) return;
+    s.pausedAt = now();
+}
+
+/** 回到前台时继续计时 */
+function resume(s) {
+    if (!s.pausedAt) return;
+    s.pausedTotal += now() - s.pausedAt;
+    s.pausedAt = 0;
 }
 
 function finish(s) {
+    resume(s);
     if (!s.finishedAt) s.finishedAt = now();
 }
 
@@ -79,6 +96,8 @@ function checkReveal(s) {
 module.exports = {
     create: create,
     elapsedMs: elapsedMs,
+    pause: pause,
+    resume: resume,
     finish: finish,
     percent: percent,
     checkReveal: checkReveal

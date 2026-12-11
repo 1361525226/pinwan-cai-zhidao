@@ -21,6 +21,7 @@ module.exports = function (app) {
     var banner = { text: '', until: 0 };
     var lastSecond = -1;
     var finishing = false;
+    var settleTimer = 0;
 
     // ———————————————————— 布局 ————————————————————
 
@@ -169,7 +170,9 @@ module.exports = function (app) {
         app.save.addCoins(coins);
         app.save.addStat('totalFilled', s.grid.total);
 
-        setTimeout(function () {
+        // 记住定时器，用户中途返回首页时要能取消（否则会被强行拉回结算页）
+        settleTimer = setTimeout(function () {
+            settleTimer = 0;
             app.go('settle', {
                 level: s.level,
                 ms: ms,
@@ -256,6 +259,15 @@ module.exports = function (app) {
 
         enter: function (args) {
             var index = args && typeof args.index === 'number' ? args.index : 0;
+
+            // 关卡文件全部解析失败时不要崩，退回首页
+            if (!app.levels.length) {
+                s = null;
+                app.toast('关卡数据加载失败');
+                app.go('home');
+                return;
+            }
+
             if (index < 0) index = 0;
             if (index >= app.levels.length) index = app.levels.length - 1;
 
@@ -271,6 +283,7 @@ module.exports = function (app) {
             lastCell = -1;
             finishing = false;
             lastSecond = -1;
+            settleTimer = 0;
             banner = { text: '', until: 0 };
 
             computeLayout();
@@ -280,9 +293,26 @@ module.exports = function (app) {
 
         leave: function () {
             dragging = false;
+            if (settleTimer) {
+                clearTimeout(settleTimer);
+                settleTimer = 0;
+            }
+            if (s) sessionKit.pause(s);
+        },
+
+        // 切后台暂停计时，避免"用时"把挂机时间也算进去
+        onHide: function () {
+            if (s) sessionKit.pause(s);
+        },
+
+        onShow: function () {
+            if (s) sessionKit.resume(s);
+            app.invalidate();
         },
 
         onTick: function (t) {
+            if (!s) return;
+
             var animating = banner.until > t;
             this.needsFrames = animating;
 
@@ -294,6 +324,8 @@ module.exports = function (app) {
         },
 
         draw: function (ctx, t) {
+            if (!s || !layoutRects) return;
+
             var L = layoutRects;
             var s_ = s;
             var pct = Math.round(gridKit.progress(s_.grid) * 100);
@@ -356,6 +388,8 @@ module.exports = function (app) {
         },
 
         onTouchStart: function (p) {
+            if (!s || !layoutRects) return;
+
             if (w.hit(layoutRects.back, p.x, p.y)) {
                 app.go('home');
                 return;

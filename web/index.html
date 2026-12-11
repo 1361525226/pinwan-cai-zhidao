@@ -1,0 +1,2710 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#F6F4F0">
+<title>拼完才知道 · 抖音小游戏</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#F6F4F0;overflow:hidden;
+    -webkit-tap-highlight-color:transparent;overscroll-behavior:none;}
+  #stage{position:fixed;inset:0;}
+  #hint{position:fixed;left:0;right:0;bottom:6px;text-align:center;font:11px/1.4 -apple-system,"PingFang SC",sans-serif;
+    color:#B4B2BE;pointer-events:none;z-index:5;}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hint">拖拽连填 · 三种颜色拼完揭晓</div>
+<script>
+
+(function () {
+    'use strict';
+
+    var __defs = window.__defs = window.__defs || {};
+    var __cache = {};
+
+    function normalize(from, request) {
+        if (request.charAt(0) !== '.') return null;
+        var base = from.split('/');
+        base.pop();
+        var parts = request.split('/');
+        for (var i = 0; i < parts.length; i++) {
+            var p = parts[i];
+            if (p === '.' || p === '') continue;
+            if (p === '..') base.pop();
+            else base.push(p);
+        }
+        var joined = base.join('/');
+        if (!/\.js$/.test(joined)) joined += '.js';
+        return joined;
+    }
+
+    function __require(from, request) {
+        var key = normalize(from, request);
+        if (!key || !__defs[key]) {
+            throw new Error('模块未打包: ' + request + ' (from ' + from + ')');
+        }
+        if (__cache[key]) return __cache[key].exports;
+        var mod = { exports: {} };
+        __cache[key] = mod;
+        __defs[key](mod, mod.exports, function (req) { return __require(key, req); });
+        return mod.exports;
+    }
+
+    // ———————————— 浏览器版 tt 适配层 ————————————
+
+    var toastEl = null;
+    var toastTimer = 0;
+    function toast(opts) {
+        var text = typeof opts === 'string' ? opts : (opts && opts.title);
+        if (!text) return;
+        if (!toastEl) {
+            toastEl = document.createElement('div');
+            toastEl.style.cssText = 'position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);' +
+                'max-width:76vw;padding:12px 18px;border-radius:10px;background:rgba(24,24,30,.86);' +
+                'color:#fff;font:14px/1.5 -apple-system,"PingFang SC",sans-serif;text-align:center;' +
+                'z-index:99;opacity:0;transition:opacity .18s;pointer-events:none;';
+            document.body.appendChild(toastEl);
+        }
+        toastEl.textContent = text;
+        toastEl.style.opacity = '1';
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { toastEl.style.opacity = '0'; }, 1600);
+    }
+
+    var mainCanvas = null;
+    var showCbs = [];
+    var hideCbs = [];
+
+    function viewport() {
+        return {
+            w: document.documentElement.clientWidth,
+            h: document.documentElement.clientHeight
+        };
+    }
+
+    var touch = { start: [], move: [], end: [], cancel: [] };
+
+    function evt(type) {
+        return function (e) {
+            var t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
+            var point = { identifier: 0, clientX: t.clientX, clientY: t.clientY };
+            var payload = { touches: [point], changedTouches: [point], timeStamp: e.timeStamp };
+            var list = touch[type];
+            for (var i = 0; i < list.length; i++) list[i](payload);
+            if (type !== 'move') e.preventDefault();
+        };
+    }
+
+    window.tt = {
+        getSystemInfoSync: function () {
+            var v = viewport();
+            return {
+                windowWidth: v.w,
+                windowHeight: v.h,
+                screenWidth: v.w,
+                screenHeight: v.h,
+                pixelRatio: window.devicePixelRatio || 1,
+                statusBarHeight: 20,
+                platform: 'devtools',   // 让广告走沙盒放行，演示时不卡流程
+                safeArea: { top: 0, bottom: v.h, left: 0, right: v.w, width: v.w, height: v.h }
+            };
+        },
+
+        createCanvas: function () {
+            var canvas = document.createElement('canvas');
+            if (!mainCanvas) {
+                mainCanvas = canvas;
+                canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;';
+                document.getElementById('stage').appendChild(canvas);
+                canvas.addEventListener('touchstart', evt('start'), { passive: false });
+                canvas.addEventListener('touchmove', evt('move'), { passive: false });
+                canvas.addEventListener('touchend', evt('end'), { passive: false });
+                canvas.addEventListener('touchcancel', evt('cancel'), { passive: false });
+                // 桌面浏览器：鼠标也当手指
+                var mouse = false;
+                canvas.addEventListener('mousedown', function (e) {
+                    mouse = true;
+                    var p = { identifier: 0, clientX: e.clientX, clientY: e.clientY };
+                    var payload = { touches: [p], changedTouches: [p], timeStamp: e.timeStamp };
+                    touch.start.forEach(function (cb) { cb(payload); });
+                });
+                canvas.addEventListener('mousemove', function (e) {
+                    if (!mouse) return;
+                    var p = { identifier: 0, clientX: e.clientX, clientY: e.clientY };
+                    var payload = { touches: [p], changedTouches: [p], timeStamp: e.timeStamp };
+                    touch.move.forEach(function (cb) { cb(payload); });
+                });
+                window.addEventListener('mouseup', function (e) {
+                    if (!mouse) return;
+                    mouse = false;
+                    var p = { identifier: 0, clientX: e.clientX, clientY: e.clientY };
+                    var payload = { touches: [p], changedTouches: [p], timeStamp: e.timeStamp };
+                    touch.end.forEach(function (cb) { cb(payload); });
+                });
+            }
+            return canvas;
+        },
+
+        setStorageSync: function (k, v) {
+            try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+        },
+        getStorageSync: function (k) {
+            try {
+                var raw = localStorage.getItem(k);
+                return raw === null ? '' : JSON.parse(raw);
+            } catch (e) { return ''; }
+        },
+        removeStorageSync: function (k) {
+            try { localStorage.removeItem(k); } catch (e) {}
+        },
+
+        showToast: toast,
+        vibrateShort: function () { if (navigator.vibrate) navigator.vibrate(12); },
+        shareAppMessage: function () { toast({ title: '分享请在小游戏内使用' }); },
+        showShareMenu: function () {},
+
+        onTouchStart: function (cb) { touch.start.push(cb); },
+        onTouchMove: function (cb) { touch.move.push(cb); },
+        onTouchEnd: function (cb) { touch.end.push(cb); },
+        onTouchCancel: function (cb) { touch.cancel.push(cb); },
+        onShow: function (cb) { showCbs.push(cb); },
+        onHide: function (cb) { hideCbs.push(cb); }
+    };
+
+    document.addEventListener('visibilitychange', function () {
+        var list = document.hidden ? hideCbs : showCbs;
+        for (var i = 0; i < list.length; i++) list[i]();
+    });
+
+    window.addEventListener('resize', function () {
+        var v = viewport();
+        if (!mainCanvas) return;
+        mainCanvas.style.width = v.w + 'px';
+        mainCanvas.style.height = v.h + 'px';
+    });
+
+    window.__require = __require;
+})();
+
+</script>
+<script>
+(function () {
+window.__defs["game.js"] = function (module, exports, require) {
+'use strict';
+
+/**
+ * 抖音小游戏入口。
+ * 运行时会在启动时自动加载根目录的 game.js。
+ */
+require('./src/ui/app.js').start();
+
+};
+
+window.__defs["src/ads/ad-manager.js"] = function (module, exports, require) {
+'use strict';
+
+var config = require('./../config.js');
+var platform = require('../platform/tt.js');
+var save = require('../core/save.js');
+
+/**
+ * 广告封装。
+ *
+ * 设计原则：
+ * 1. 激励视频只在"用户主动点了才播"，绝不自动弹
+ * 2. 每个点位每张图限 1 次（由 session.adUsed 控制，这里只负责播放）
+ * 3. 广告拉不到 / 用户没看完 → 一律不发奖励，并给出明确提示
+ * 4. 广告位 ID 为空时，只在开发者工具里"沙盒放行"，正式包不会白送
+ */
+
+function AdManager() {
+    this._rewarded = {};          // scene -> { ad, ready, loading }
+    this._interstitial = null;
+    this._completedSinceInterstitial = 0;
+    this._busy = false;
+}
+
+AdManager.prototype._unitId = function (scene) {
+    var rewarded = config.ads.rewarded || {};
+    return String(rewarded[scene] || '').trim();
+};
+
+AdManager.prototype._isSandbox = function () {
+    return !!config.debug && platform.isDevtools();
+};
+
+/**
+ * 播激励视频。
+ * @param {string} scene hint | autoFill | palette | doubleCoin
+ * @returns {Promise<{ok:boolean, simulated?:boolean, reason?:string}>}
+ */
+AdManager.prototype.showRewarded = function (scene) {
+    var self = this;
+    var unitId = this._unitId(scene);
+
+    if (!unitId) {
+        if (this._isSandbox()) {
+            platform.showToast({ title: '沙盒模式：已直接发放奖励', icon: 'none' });
+            return Promise.resolve({ ok: true, simulated: true });
+        }
+        platform.showToast({ title: '广告暂不可用，请稍后再试', icon: 'none' });
+        return Promise.resolve({ ok: false, reason: 'no-ad-unit' });
+    }
+
+    if (this._busy) return Promise.resolve({ ok: false, reason: 'busy' });
+    this._busy = true;
+
+    return this._getRewarded(scene, unitId).then(function (entry) {
+        return self._play(entry).then(function (ended) {
+            self._busy = false;
+            if (ended) {
+                save.addStat('totalAds', 1);
+                return { ok: true };
+            }
+            platform.showToast({ title: '广告未完成，请重试', icon: 'none' });
+            return { ok: false, reason: 'not-finished' };
+        });
+    }).catch(function (err) {
+        self._busy = false;
+        // 开发者工具里经常拉不到真实广告，沙盒放行，避免卡住调试
+        if (self._isSandbox()) {
+            platform.showToast({ title: '广告拉取失败（开发模式已放行）', icon: 'none' });
+            return { ok: true, simulated: true };
+        }
+        platform.showToast({ title: '广告加载失败，请稍后再试', icon: 'none' });
+        return { ok: false, reason: (err && err.errMsg) || 'error' };
+    });
+};
+
+AdManager.prototype._getRewarded = function (scene, unitId) {
+    var entry = this._rewarded[scene];
+    if (entry) return Promise.resolve(entry);
+
+    var ad = platform.createRewardedVideoAd({ adUnitId: unitId });
+    if (!ad) {
+        return Promise.reject(new Error('rewarded ad unsupported'));
+    }
+
+    entry = { ad: ad, pending: [] };
+    this._rewarded[scene] = entry;
+
+    // 监听只注册一次：反复 show 每次重注册 onClose 会让监听器不断累积
+    function settleAll(ended) {
+        var list = entry.pending;
+        entry.pending = [];
+        for (var i = 0; i < list.length; i++) list[i](ended);
+    }
+
+    ad.onError(function (err) {
+        console.warn('[ad] rewarded error', scene, err && err.errMsg);
+        settleAll(false);
+    });
+
+    ad.onClose(function (res) {
+        // 部分基础库版本 res 为 undefined，按"已看完"处理，否则用户会被误伤
+        settleAll(res && typeof res.isEnded === 'boolean' ? res.isEnded : true);
+    });
+
+    // 预加载，失败不阻塞（show 时会再试一次）
+    try {
+        ad.load().catch(function () {});
+    } catch (e) { /* 老版本无 load 返回值 */ }
+
+    return Promise.resolve(entry);
+};
+
+/** 播一次，返回是否看完 */
+AdManager.prototype._play = function (entry) {
+    return new Promise(function (resolve) {
+        entry.pending.push(resolve);
+
+        function fail() {
+            var list = entry.pending;
+            entry.pending = [];
+            for (var i = 0; i < list.length; i++) list[i](false);
+        }
+
+        var shown;
+        try {
+            shown = entry.ad.show();
+        } catch (e) {
+            fail();
+            return;
+        }
+
+        if (shown && typeof shown.then === 'function') {
+            shown.catch(function () {
+                // 未预加载成功时，重新 load 再 show 一次
+                try {
+                    entry.ad.load().then(function () {
+                        return entry.ad.show();
+                    }).catch(fail);
+                } catch (e) {
+                    fail();
+                }
+            });
+        }
+    });
+};
+
+/**
+ * 完成一张图后调用。内部按频控决定是否真的弹插屏。
+ * @returns {Promise<boolean>} 是否弹了
+ */
+AdManager.prototype.maybeShowInterstitial = function () {
+    this._completedSinceInterstitial++;
+
+    var every = config.ads.interstitialEveryNLevels || 2;
+    if (this._completedSinceInterstitial < every) return Promise.resolve(false);
+    if (!config.ads.interstitial) return Promise.resolve(false);
+
+    this._completedSinceInterstitial = 0;
+
+    var self = this;
+    return new Promise(function (resolve) {
+        var ad = self._interstitial;
+        if (!ad) {
+            ad = platform.createInterstitialAd({ adUnitId: config.ads.interstitial });
+            if (!ad) return resolve(false);
+            self._interstitial = ad;
+            try { ad.onError(function () {}); } catch (e) {}
+        }
+        try {
+            ad.load().then(function () {
+                return ad.show();
+            }).then(function () {
+                resolve(true);
+            }).catch(function () {
+                resolve(false);
+            });
+        } catch (e) {
+            resolve(false);
+        }
+    });
+};
+
+module.exports = new AdManager();
+module.exports.AdManager = AdManager;
+
+};
+
+window.__defs["src/config.js"] = function (module, exports, require) {
+'use strict';
+
+/**
+ * 全局配置。上线前必须改的只有 ads 里的广告位 ID。
+ */
+module.exports = {
+    productName: '拼完才知道',
+    version: '0.1.0',
+
+    /**
+     * debug = true 时，如果广告位 ID 为空，开发者工具里会直接发放奖励（沙盒放行）。
+     * 正式发布前改成 false，避免线上白送奖励。
+     */
+    debug: true,
+
+    ads: {
+        // 激励视频广告位：每个点位可以复用同一个 ID，这里分开是为了后续单独看数据
+        rewarded: {
+            hint: '',        // 提示：高亮 1 个空格
+            autoFill: '',    // 自动填充 5 格
+            revealDots: '',  // 神秘模式下"显示颜色提示"
+            doubleCoin: ''   // 结算金币翻倍
+        },
+        // 插屏广告位
+        interstitial: '',
+        // 每完成 N 张图弹一次插屏（不在拼图过程中打断）
+        interstitialEveryNLevels: 2
+    },
+
+    gameplay: {
+        // true：未填格子显示"所需颜色小点"，好上手
+        // false：未填格子纯灰，纯靠推理 → 即"拼完才知道"神秘模式
+        hintDotsDefault: true,
+        autoFillCount: 5,
+        // 三段揭晓阈值
+        revealThresholds: [0.3, 0.6, 1.0],
+        // 按住拖动连续填色
+        dragFill: true
+    },
+
+    share: {
+        title: '拼完才知道！拼到最后我都没认出来是什么',
+        imageUrl: ''
+    },
+
+    storageKey: 'pinwan_save_v1'
+};
+
+};
+
+window.__defs["src/core/grid.js"] = function (module, exports, require) {
+'use strict';
+
+/**
+ * 网格状态模型（纯逻辑）。
+ *
+ * solution[i] = 该格需要的颜色索引，-1 表示该格无豆
+ * filled[i]   = 0 未填 / 1 已填
+ */
+
+var REASON = {
+    OUT: 'out',             // 越界
+    BEADLESS: 'beadless',   // 该格没有豆
+    FILLED: 'filled',       // 已经填过
+    WRONG: 'wrong',         // 颜色不对
+    DONE: 'done',           // 已通关，不再接受
+    OK: 'ok'
+};
+
+function create(level) {
+    var n = level.size * level.size;
+    var total = 0;
+    for (var i = 0; i < n; i++) {
+        if (level.cells[i] >= 0) total++;
+    }
+    return {
+        level: level,
+        size: level.size,
+        solution: level.cells,
+        filled: new Uint8Array(n),
+        filledCount: 0,
+        total: total
+    };
+}
+
+function isDone(g) {
+    return g.total > 0 && g.filledCount >= g.total;
+}
+
+/**
+ * 填一颗豆。
+ * @returns {{ok:boolean, reason:string, done:boolean}}
+ */
+function fill(g, index, colorIndex) {
+    if (index < 0 || index >= g.solution.length) return { ok: false, reason: REASON.OUT, done: false };
+    if (isDone(g)) return { ok: false, reason: REASON.DONE, done: true };
+    if (g.filled[index]) return { ok: false, reason: REASON.FILLED, done: false };
+
+    var need = g.solution[index];
+    if (need < 0) return { ok: false, reason: REASON.BEADLESS, done: false };
+    if (need !== colorIndex) return { ok: false, reason: REASON.WRONG, done: false };
+
+    g.filled[index] = 1;
+    g.filledCount++;
+    return { ok: true, reason: REASON.OK, done: isDone(g) };
+}
+
+/** 0~1 */
+function progress(g) {
+    if (g.total <= 0) return 1;
+    return g.filledCount / g.total;
+}
+
+/** 每种颜色还剩多少颗没填，索引与 palette 对齐 */
+function remainingByColor(g) {
+    var out = g.level.countsByColor.slice();
+    for (var i = 0; i < g.filled.length; i++) {
+        if (g.filled[i]) out[g.solution[i]]--;
+    }
+    return out;
+}
+
+/** 选中某颜色时，还有哪些空格是它的（用于高亮引导） */
+function indexesOfColor(g, colorIndex) {
+    var out = [];
+    for (var i = 0; i < g.solution.length; i++) {
+        if (!g.filled[i] && g.solution[i] === colorIndex) out.push(i);
+    }
+    return out;
+}
+
+/**
+ * 提示：返回下一个空格。优先返回与"已填区域"相邻的格子，
+ * 这样提示看起来更像顺手一指，而不是随机乱跳。
+ */
+function nextHint(g) {
+    var i, n = g.solution.length;
+    var size = g.size;
+
+    for (i = 0; i < n; i++) {
+        if (g.filled[i] || g.solution[i] < 0) continue;
+        if (isAdjacentToFilled(g, i, size)) return i;
+    }
+    for (i = 0; i < n; i++) {
+        if (!g.filled[i] && g.solution[i] >= 0) return i;
+    }
+    return -1;
+}
+
+function isAdjacentToFilled(g, index, size) {
+    var x = index % size;
+    var y = (index / size) | 0;
+    var dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    for (var d = 0; d < dirs.length; d++) {
+        var nx = x + dirs[d][0];
+        var ny = y + dirs[d][1];
+        if (nx < 0 || ny < 0 || nx >= size || ny >= size) continue;
+        if (g.filled[ny * size + nx]) return true;
+    }
+    return false;
+}
+
+/**
+ * 自动填充若干格，从左上开始按行推进。
+ * @returns {number[]} 被填充的格子索引
+ */
+function autoFill(g, count) {
+    var filledNow = [];
+    for (var i = 0; i < g.solution.length && filledNow.length < count; i++) {
+        if (g.filled[i] || g.solution[i] < 0) continue;
+        g.filled[i] = 1;
+        g.filledCount++;
+        filledNow.push(i);
+    }
+    return filledNow;
+}
+
+function reset(g) {
+    g.filled = new Uint8Array(g.solution.length);
+    g.filledCount = 0;
+}
+
+module.exports = {
+    REASON: REASON,
+    create: create,
+    fill: fill,
+    isDone: isDone,
+    progress: progress,
+    remainingByColor: remainingByColor,
+    indexesOfColor: indexesOfColor,
+    nextHint: nextHint,
+    autoFill: autoFill,
+    reset: reset
+};
+
+};
+
+window.__defs["src/core/level.js"] = function (module, exports, require) {
+'use strict';
+
+/**
+ * 关卡数据的解析与校验（纯逻辑，不依赖任何平台 API）。
+ *
+ * 存储格式（体积优先，一张 48x48 图约 2.3KB）：
+ * {
+ *   id: '001',
+ *   name: '爱心',
+ *   size: 16,
+ *   palette: ['#E86A6A', '#F7C9C9', '#FFFFFF'],
+ *   grid: '001122...'    // size*size 个字符，base36 索引 palette；'.' 表示该格无豆
+ * }
+ */
+
+var BASE36 = '0123456789abcdefghijklmnopqrstuvwxyz';
+
+function normalizeHex(hex) {
+    if (typeof hex !== 'string') return '#000000';
+    var s = hex.trim();
+    if (s.charAt(0) !== '#') s = '#' + s;
+    if (s.length === 4) {
+        // #abc -> #aabbcc
+        return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toUpperCase();
+    }
+    if (s.length === 7) return s.toUpperCase();
+    return '#000000';
+}
+
+/**
+ * @param {object} raw 原始关卡对象
+ * @returns {object} 解析后的关卡
+ */
+function parse(raw) {
+    if (!raw || typeof raw !== 'object') throw new Error('level: 关卡对象为空');
+
+    var size = raw.size | 0;
+    if (size < 4 || size > 64) throw new Error('level: size 必须在 4~64 之间，当前 ' + raw.size);
+
+    var palette = (raw.palette || []).map(normalizeHex);
+    if (palette.length === 0) throw new Error('level: palette 为空');
+    if (palette.length > BASE36.length) throw new Error('level: palette 超过 ' + BASE36.length + ' 色');
+
+    var grid = String(raw.grid || '');
+    if (grid.length !== size * size) {
+        throw new Error('level: grid 长度应为 ' + (size * size) + '，实际 ' + grid.length);
+    }
+
+    var cells = new Int8Array(size * size);
+    var total = 0;
+    var used = Object.create(null);
+
+    for (var i = 0; i < cells.length; i++) {
+        var ch = grid.charAt(i);
+        if (ch === '.' || ch === ' ') {
+            cells[i] = -1;
+            continue;
+        }
+        var idx = BASE36.indexOf(ch);
+        if (idx < 0 || idx >= palette.length) {
+            throw new Error('level: grid 第 ' + i + ' 位字符 "' + ch + '" 不在 palette 范围内');
+        }
+        cells[i] = idx;
+        used[idx] = (used[idx] || 0) + 1;
+        total++;
+    }
+
+    // 只保留真正用到的颜色数量信息，渲染时用来显示"还剩几颗"
+    var counts = [];
+    for (var c = 0; c < palette.length; c++) counts.push(used[c] || 0);
+
+    return {
+        id: String(raw.id || ''),
+        name: raw.name || '',
+        size: size,
+        palette: palette,
+        cells: cells,
+        total: total,
+        countsByColor: counts,
+        // 预估难度：格子数 + 颜色数
+        difficulty: Math.round(size * size / 100) + palette.length
+    };
+}
+
+/** 供工具/调试用：把关卡再编码回字符串 */
+function encode(level) {
+    var out = '';
+    for (var i = 0; i < level.cells.length; i++) {
+        var c = level.cells[i];
+        out += c < 0 ? '.' : BASE36.charAt(c);
+    }
+    return out;
+}
+
+module.exports = { parse: parse, encode: encode, normalizeHex: normalizeHex, BASE36: BASE36 };
+
+};
+
+window.__defs["src/core/save.js"] = function (module, exports, require) {
+'use strict';
+
+var storage = require('../platform/storage.js');
+var config = require('../config.js');
+
+/**
+ * 存档。首版只做本地，不做云存档。
+ *
+ * 结构：
+ * {
+ *   version: 1,
+ *   coins: 0,
+ *   levels: { '001': { done:true, bestMs:0, bestMoves:0, plays:1 } },
+ *   settings: { hintDots:true, sound:true, vibrate:true },
+ *   stats: { totalFilled:0, totalAds:0, totalWins:0 },
+ *   lastLevelIndex: 0
+ * }
+ */
+
+function defaults() {
+    return {
+        version: 1,
+        coins: 0,
+        levels: {},
+        settings: {
+            hintDots: config.gameplay.hintDotsDefault,
+            sound: true,
+            vibrate: true
+        },
+        stats: { totalFilled: 0, totalAds: 0, totalWins: 0 },
+        lastLevelIndex: 0,
+        createdAt: Date.now()
+    };
+}
+
+var _cache = null;
+
+function load() {
+    if (_cache) return _cache;
+    var saved = storage.read(config.storageKey, null);
+    var base = defaults();
+    if (saved && typeof saved === 'object') {
+        _cache = migrate(base, saved);
+    } else {
+        _cache = base;
+    }
+    return _cache;
+}
+
+/** 只合并已知字段，防止脏数据让游戏炸掉 */
+function migrate(base, saved) {
+    base.version = 1;
+    base.coins = typeof saved.coins === 'number' ? saved.coins : 0;
+    base.levels = saved.levels && typeof saved.levels === 'object' ? saved.levels : {};
+    base.stats = Object.assign(base.stats, saved.stats || {});
+    base.settings = Object.assign(base.settings, saved.settings || {});
+    base.lastLevelIndex = typeof saved.lastLevelIndex === 'number' ? saved.lastLevelIndex : 0;
+    base.createdAt = saved.createdAt || Date.now();
+    return base;
+}
+
+function save() {
+    if (!_cache) return false;
+    return storage.write(config.storageKey, _cache);
+}
+
+function get() {
+    return load();
+}
+
+function getLevel(id) {
+    return load().levels[String(id)] || null;
+}
+
+function isDone(id) {
+    var rec = getLevel(id);
+    return !!(rec && rec.done);
+}
+
+function doneCount() {
+    var s = load();
+    var n = 0;
+    for (var k in s.levels) {
+        if (s.levels[k] && s.levels[k].done) n++;
+    }
+    return n;
+}
+
+/**
+ * 记录一次通关。
+ * @returns {{firstClear:boolean, bestMs:boolean}}
+ */
+function recordWin(id, ms, moves) {
+    var s = load();
+    var key = String(id);
+    var rec = s.levels[key] || { done: false, bestMs: 0, bestMoves: 0, plays: 0 };
+
+    var firstClear = !rec.done;
+    var bestMs = !rec.bestMs || ms < rec.bestMs;
+
+    rec.done = true;
+    rec.plays = (rec.plays || 0) + 1;
+    rec.bestMs = bestMs ? ms : rec.bestMs;
+    rec.bestMoves = !rec.bestMoves || moves < rec.bestMoves ? moves : rec.bestMoves;
+    s.levels[key] = rec;
+
+    s.stats.totalWins = (s.stats.totalWins || 0) + 1;
+    save();
+    return { firstClear: firstClear, bestMs: bestMs };
+}
+
+function addCoins(n) {
+    var s = load();
+    s.coins = Math.max(0, (s.coins || 0) + n);
+    save();
+    return s.coins;
+}
+
+function addStat(key, n) {
+    var s = load();
+    s.stats[key] = (s.stats[key] || 0) + (n === undefined ? 1 : n);
+    save();
+}
+
+function setSetting(key, value) {
+    var s = load();
+    s.settings[key] = value;
+    save();
+}
+
+/** 清档（设置页用），注意不会删广告/统计之外的任何东西 */
+function reset() {
+    _cache = defaults();
+    save();
+    return _cache;
+}
+
+module.exports = {
+    get: get,
+    save: save,
+    getLevel: getLevel,
+    isDone: isDone,
+    doneCount: doneCount,
+    recordWin: recordWin,
+    addCoins: addCoins,
+    addStat: addStat,
+    setSetting: setSetting,
+    reset: reset
+};
+
+};
+
+window.__defs["src/core/session.js"] = function (module, exports, require) {
+'use strict';
+
+var grid = require('./grid.js');
+var config = require('../config.js');
+
+/**
+ * 单局会话：把"一次拼图过程"的状态（计时、次数、揭晓阶段）收在一起。
+ * 纯逻辑，不碰渲染。
+ */
+
+function now() {
+    return Date.now();
+}
+
+/**
+ * @param {object} level 已 parse 的关卡
+ * @param {object} [options]
+ * @param {boolean} [options.hintDots] 是否显示颜色小点（false = 神秘模式）
+ */
+function create(level, options) {
+    var opt = options || {};
+    return {
+        level: level,
+        grid: grid.create(level),
+        hintDots: opt.hintDots === undefined ? config.gameplay.hintDotsDefault : !!opt.hintDots,
+
+        startedAt: now(),
+        finishedAt: 0,
+        pausedAt: 0,
+        pausedTotal: 0,
+        moves: 0,      // 成功落子次数
+        wrong: 0,      // 点错次数
+
+        selectedColor: -1,
+        revealStage: 0,        // 已经播到第几段揭晓（0/1/2/3）
+
+        // 每张图限 1 次的广告点位使用情况
+        adUsed: { hint: false, autoFill: false, palette: false },
+        // 本轮已通过"看广告"解锁的额外调色盘数量
+        extraPalettes: 0
+    };
+}
+
+function elapsedMs(s) {
+    // 暂停中按暂停时刻算，避免把切后台的时间计入"用时"
+    var end = s.finishedAt || s.pausedAt || now();
+    return Math.max(0, end - s.startedAt - s.pausedTotal);
+}
+
+/** 切到后台时暂停计时 */
+function pause(s) {
+    if (s.finishedAt || s.pausedAt) return;
+    s.pausedAt = now();
+}
+
+/** 回到前台时继续计时 */
+function resume(s) {
+    if (!s.pausedAt) return;
+    s.pausedTotal += now() - s.pausedAt;
+    s.pausedAt = 0;
+}
+
+function finish(s) {
+    resume(s);
+    if (!s.finishedAt) s.finishedAt = now();
+}
+
+/** 进度条上的百分比（0~100 整数） */
+function percent(s) {
+    return Math.floor(grid.progress(s.grid) * 100);
+}
+
+/**
+ * 检查是否需要播放下一段揭晓。
+ * @returns {number} 到达的新阶段（1/2/3），没有新阶段返回 0
+ */
+function checkReveal(s) {
+    var p = grid.progress(s.grid);
+    var thresholds = config.gameplay.revealThresholds;
+    var next = 0;
+    for (var i = s.revealStage; i < thresholds.length; i++) {
+        if (p + 1e-9 >= thresholds[i]) {
+            next = i + 1;
+        } else {
+            break;
+        }
+    }
+    // 有小概率一次跨两段，按最远的一段播即可
+    if (next > s.revealStage) {
+        s.revealStage = next;
+        return next;
+    }
+    return 0;
+}
+
+module.exports = {
+    create: create,
+    elapsedMs: elapsedMs,
+    pause: pause,
+    resume: resume,
+    finish: finish,
+    percent: percent,
+    checkReveal: checkReveal
+};
+
+};
+
+window.__defs["src/platform/storage.js"] = function (module, exports, require) {
+'use strict';
+
+var platform = require('./tt.js');
+
+/**
+ * 存档读写。tt.setStorageSync 既能存对象也能存字符串，
+ * 这里统一按"对象优先、字符串兜底"解析，避免不同基础库版本差异。
+ */
+function read(key, fallback) {
+    try {
+        var raw = platform.getStorageSync(key);
+        if (raw === '' || raw === null || raw === undefined) return fallback;
+        if (typeof raw === 'string') {
+            try {
+                return JSON.parse(raw);
+            } catch (e) {
+                return fallback;
+            }
+        }
+        return raw;
+    } catch (e) {
+        return fallback;
+    }
+}
+
+function write(key, value) {
+    try {
+        platform.setStorageSync(key, value);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function remove(key) {
+    try {
+        platform.removeStorageSync(key);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+module.exports = { read: read, write: write, remove: remove };
+
+};
+
+window.__defs["src/platform/tt.js"] = function (module, exports, require) {
+'use strict';
+
+/**
+ * 平台适配层。
+ *
+ * 规矩：所有对全局 tt 的访问都走这里，且只在「调用时」访问。
+ * 这样 Node 下（单元测试）require 这个文件不会炸，渲染层也天然可测。
+ */
+
+var _shim = null;
+
+function hasTT() {
+    return typeof tt !== 'undefined' && tt && typeof tt.createCanvas === 'function';
+}
+
+function call(name, args) {
+    var a = api();
+    if (typeof a[name] !== 'function') return undefined;
+    return a[name].apply(a, args || []);
+}
+
+/** Node / 无 tt 环境下的最小替身，只保证 core 层能跑 */
+function shim() {
+    if (_shim) return _shim;
+    var store = Object.create(null);
+    _shim = {
+        __isShim: true,
+        getSystemInfoSync: function () {
+            return {
+                windowWidth: 375,
+                windowHeight: 812,
+                screenWidth: 375,
+                screenHeight: 812,
+                pixelRatio: 2,
+                statusBarHeight: 44,
+                platform: 'node',
+                safeArea: { top: 44, bottom: 778, left: 0, right: 375, width: 375, height: 734 }
+            };
+        },
+        createCanvas: function () { return null; },
+        setStorageSync: function (k, v) { store[k] = v; },
+        getStorageSync: function (k) { return k in store ? store[k] : ''; },
+        removeStorageSync: function (k) { delete store[k]; },
+        showToast: function () {},
+        vibrateShort: function () {},
+        shareAppMessage: function (o) { if (o && o.fail) o.fail({ errMsg: 'shim' }); }
+    };
+    return _shim;
+}
+
+function api() {
+    return hasTT() ? tt : shim();
+}
+
+module.exports = {
+    isAvailable: hasTT,
+
+    isDevtools: function () {
+        try {
+            var info = api().getSystemInfoSync();
+            return info.platform === 'devtools' || info.platform === 'node';
+        } catch (e) {
+            return true;
+        }
+    },
+
+    getSystemInfo: function () {
+        try {
+            return api().getSystemInfoSync();
+        } catch (e) {
+            return shim().getSystemInfoSync();
+        }
+    },
+
+    createCanvas: function () {
+        return api().createCanvas();
+    },
+
+    // —— 存储 ——
+    getStorageSync: function (key) { return call('getStorageSync', [key]); },
+    setStorageSync: function (key, value) { return call('setStorageSync', [key, value]); },
+    removeStorageSync: function (key) { return call('removeStorageSync', [key]); },
+
+    // —— 广告 ——
+    createRewardedVideoAd: function (opts) {
+        if (!hasTT() || typeof tt.createRewardedVideoAd !== 'function') return null;
+        return tt.createRewardedVideoAd(opts);
+    },
+    createInterstitialAd: function (opts) {
+        if (!hasTT() || typeof tt.createInterstitialAd !== 'function') return null;
+        return tt.createInterstitialAd(opts);
+    },
+
+    // —— 交互反馈 ——
+    showToast: function (opts) { call('showToast', [opts]); },
+    vibrateShort: function (type) {
+        try {
+            call('vibrateShort', [{ type: type || 'light' }]);
+        } catch (e) { /* 部分机型不支持，忽略 */ }
+    },
+
+    // —— 分享 ——
+    shareAppMessage: function (opts) { call('shareAppMessage', [opts]); },
+    showShareMenu: function () { call('showShareMenu', [{ withShareTicket: true }]); },
+
+    // —— 触摸事件 ——
+    onTouchStart: function (cb) { call('onTouchStart', [cb]); },
+    onTouchMove: function (cb) { call('onTouchMove', [cb]); },
+    onTouchEnd: function (cb) { call('onTouchEnd', [cb]); },
+    onTouchCancel: function (cb) { call('onTouchCancel', [cb]); },
+
+    // —— 切前后台 ——（用于暂停计时，否则后台挂 10 分钟会把"用时"算进去）
+    onShow: function (cb) { call('onShow', [cb]); },
+    onHide: function (cb) { call('onHide', [cb]); }
+};
+
+};
+
+window.__defs["src/render/grid-renderer.js"] = function (module, exports, require) {
+'use strict';
+
+var platform = require('../platform/tt.js');
+var theme = require('./theme.js');
+var grid = require('../core/grid.js');
+
+/**
+ * 网格渲染器。
+ *
+ * 性能策略（48x48 = 2304 格，逐格重绘会掉帧）：
+ *   base 层：底色格子 + 网格线 + 颜色小点 —— 只在布局/模式变化时重建
+ *   ink  层：已填的豆子 —— 每次落子只画那一格，增量累积
+ *   每帧只做 2 次 drawImage + 覆盖层，拖拽连填也不掉帧
+ */
+function GridRenderer(level, options) {
+    var opt = options || {};
+
+    this.level = level;
+    this.hintDots = opt.hintDots !== false;
+    this.dpr = opt.dpr || 1;
+
+    this.rect = { x: 0, y: 0, w: 0, h: 0 };
+    this.cell = 0;
+    this.round = false;
+
+    this.base = null;
+    this.baseCtx = null;
+    this.ink = null;
+    this.inkCtx = null;
+
+    this.selected = -1;
+    this._flash = Object.create(null);   // index -> 到期时间戳
+    this._pulse = 0;                     // 完成时的呼吸效果
+}
+
+/** 设置绘制区域（屏幕坐标，CSS px） */
+GridRenderer.prototype.layout = function (rect, dpr) {
+    this.rect = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+    this.dpr = dpr || this.dpr;
+    this.cell = this.rect.w / this.level.size;
+    this.round = this.cell >= 14;
+    this._buildLayers();
+    this._buildBase();
+};
+
+GridRenderer.prototype._buildLayers = function () {
+    var pxW = Math.max(1, Math.round(this.rect.w * this.dpr));
+    var pxH = Math.max(1, Math.round(this.rect.h * this.dpr));
+
+    if (!this.base) this.base = platform.createCanvas();
+    if (!this.ink) this.ink = platform.createCanvas();
+
+    this.base.width = pxW;
+    this.base.height = pxH;
+    this.ink.width = pxW;
+    this.ink.height = pxH;
+
+    this.baseCtx = this.base.getContext('2d');
+    this.inkCtx = this.ink.getContext('2d');
+
+    this.baseCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.inkCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+};
+
+GridRenderer.prototype._buildBase = function () {
+    var ctx = this.baseCtx;
+    var size = this.level.size;
+    var cell = this.cell;
+    var palette = this.level.palette;
+    var cells = this.level.cells;
+
+    ctx.clearRect(0, 0, this.rect.w, this.rect.h);
+
+    // 底板
+    ctx.fillStyle = theme.color.cellEmpty;
+    ctx.fillRect(0, 0, this.rect.w, this.rect.h);
+
+    var drawLines = cell >= 7;
+    var inset = this.round ? cell * 0.06 : 0;
+
+    for (var i = 0; i < cells.length; i++) {
+        var cx = (i % size) * cell;
+        var cy = ((i / size) | 0) * cell;
+
+        // 颜色小点（引导模式）
+        if (this.hintDots && cells[i] >= 0) {
+            ctx.fillStyle = palette[cells[i]];
+            ctx.globalAlpha = 0.32;
+            if (this.round) {
+                var r = Math.max(1.5, cell * 0.17);
+                ctx.beginPath();
+                ctx.arc(cx + cell / 2, cy + cell / 2, r, 0, Math.PI * 2);
+                ctx.fill();
+            } else {
+                var d = Math.max(2, Math.round(cell * 0.34));
+                ctx.fillRect(cx + (cell - d) / 2, cy + (cell - d) / 2, d, d);
+            }
+            ctx.globalAlpha = 1;
+        } else if (!this.hintDots && inset > 0 && cells[i] >= 0) {
+            // 神秘模式下给一点点"这里有东西"的暗示，避免大片纯灰看不出轮廓
+            ctx.fillStyle = theme.color.cellEmptyEdge;
+            ctx.beginPath();
+            ctx.arc(cx + cell / 2, cy + cell / 2, cell * 0.32, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    // 网格线
+    if (drawLines) {
+        ctx.strokeStyle = theme.color.cellEmptyEdge;
+        ctx.lineWidth = 0.5;
+        ctx.beginPath();
+        for (var k = 1; k < size; k++) {
+            var p = Math.round(k * cell) + 0.5;
+            ctx.moveTo(p, 0);
+            ctx.lineTo(p, this.rect.h);
+            ctx.moveTo(0, p);
+            ctx.lineTo(this.rect.w, p);
+        }
+        ctx.stroke();
+    }
+};
+
+/** 重画并累积到 ink 层 */
+GridRenderer.prototype.paintFilled = function (g) {
+    if (!this.inkCtx) return;
+    this.inkCtx.clearRect(0, 0, this.rect.w, this.rect.h);
+    for (var i = 0; i < g.filled.length; i++) {
+        if (g.filled[i]) this._paintInkCell(i);
+    }
+};
+
+GridRenderer.prototype.paintCell = function (g, index) {
+    if (g.filled[index]) this._paintInkCell(index);
+};
+
+GridRenderer.prototype._paintInkCell = function (index) {
+    var size = this.level.size;
+    var cell = this.cell;
+    var ctx = this.inkCtx;
+    var color = this.level.palette[this.level.cells[index]];
+    if (!color) return;
+
+    var cx = (index % size) * cell;
+    var cy = ((index / size) | 0) * cell;
+
+    ctx.fillStyle = color;
+
+    if (this.round) {
+        var r = cell * 0.44;
+        var mx = cx + cell / 2;
+        var my = cy + cell / 2;
+
+        ctx.beginPath();
+        ctx.arc(mx, my, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 高光，让"豆子"有塑料感
+        ctx.globalAlpha = 0.34;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(mx - r * 0.3, my - r * 0.34, r * 0.34, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+    } else {
+        // 小格子直接铺满，形成像素画
+        var pad = cell > 3 ? 0.5 : 0;
+        ctx.fillRect(cx + pad, cy + pad, cell - pad * 2, cell - pad * 2);
+    }
+};
+
+/** 闪烁一个格子。默认红色（点错），提示时传金色 */
+GridRenderer.prototype.flash = function (index, ms, color) {
+    var dur = ms || 260;
+    this._flash[index] = {
+        until: Date.now() + dur,
+        dur: dur,
+        color: color || '255,91,91'
+    };
+};
+
+/** 当前选中的颜色（-1 表示无） */
+GridRenderer.prototype.setSelected = function (colorIndex) {
+    this.selected = colorIndex;
+};
+
+/** 屏幕坐标 → 格子索引，越界返回 -1 */
+GridRenderer.prototype.hitTest = function (x, y) {
+    var r = this.rect;
+    if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) return -1;
+    var col = Math.floor((x - r.x) / this.cell);
+    var row = Math.floor((y - r.y) / this.cell);
+    if (col < 0 || row < 0 || col >= this.level.size || row >= this.level.size) return -1;
+    return row * this.level.size + col;
+};
+
+/**
+ * 主绘制。
+ * @param {CanvasRenderingContext2D} ctx 主画布上下文（已按 dpr 缩放）
+ * @param {object} g 网格状态
+ * @param {number} t 当前时间戳（用于动画）
+ */
+GridRenderer.prototype.draw = function (ctx, g, t) {
+    var r = this.rect;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.w, r.h);
+    ctx.clip();
+
+    if (this.base) ctx.drawImage(this.base, r.x, r.y, r.w, r.h);
+    if (this.ink) ctx.drawImage(this.ink, r.x, r.y, r.w, r.h);
+
+    var size = this.level.size;
+    var cell = this.cell;
+
+    // 选中颜色的空格高亮
+    if (this.selected >= 0) {
+        var pulse = 0.5 + 0.5 * Math.sin(t / 260);
+        ctx.strokeStyle = 'rgba(255,91,91,' + (0.35 + 0.45 * pulse).toFixed(3) + ')';
+        ctx.lineWidth = Math.max(1, cell * 0.06);
+        ctx.beginPath();
+        for (var i = 0; i < g.solution.length; i++) {
+            if (g.filled[i] || g.solution[i] !== this.selected) continue;
+            var cx = r.x + (i % size) * cell;
+            var cy = r.y + ((i / size) | 0) * cell;
+            var pad = cell * 0.16;
+            ctx.rect(cx + pad, cy + pad, cell - pad * 2, cell - pad * 2);
+        }
+        ctx.stroke();
+    }
+
+    // 点错的红闪 / 提示的金闪
+    var hasFlash = false;
+    for (var key in this._flash) {
+        var f = this._flash[key];
+        if (f.until <= t) {
+            delete this._flash[key];
+            continue;
+        }
+        hasFlash = true;
+        var idx = key | 0;
+        var fx = r.x + (idx % size) * cell;
+        var fy = r.y + ((idx / size) | 0) * cell;
+        var a = (f.until - t) / f.dur;
+        ctx.fillStyle = 'rgba(' + f.color + ',' + (0.55 * a).toFixed(3) + ')';
+        ctx.fillRect(fx, fy, cell, cell);
+    }
+
+    // 完成时整片发光
+    if (grid.isDone(g)) {
+        var glow = 0.12 + 0.1 * Math.sin(t / 420);
+        ctx.fillStyle = 'rgba(255,255,255,' + glow.toFixed(3) + ')';
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+    }
+
+    ctx.restore();
+
+    // 外框
+    ctx.strokeStyle = theme.color.line;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(r.x - 0.5, r.y - 0.5, r.w + 1, r.h + 1);
+
+    this._hasFlash = hasFlash;
+};
+
+module.exports = GridRenderer;
+
+};
+
+window.__defs["src/render/theme.js"] = function (module, exports, require) {
+'use strict';
+
+/**
+ * 设计令牌。改配色只改这里。
+ */
+module.exports = {
+    color: {
+        bg: '#F6F4F0',
+        bgDeep: '#ECE9E3',
+        panel: '#FFFFFF',
+        text: '#2B2B33',
+        sub: '#8C8C9A',
+        line: '#DEDCE4',
+        cellEmpty: '#E9E7EF',
+        cellEmptyEdge: '#DCDAE4',
+        accent: '#FF5B5B',
+        accentDark: '#E04646',
+        accent2: '#4C7DF0',
+        gold: '#F5A623',
+        mask: 'rgba(20,20,26,0.55)'
+    },
+
+    font: {
+        title: 'bold 22px sans-serif',
+        h1: 'bold 19px sans-serif',
+        body: '15px sans-serif',
+        small: '12px sans-serif',
+        num: 'bold 15px sans-serif',
+        bigNum: 'bold 30px sans-serif'
+    },
+
+    radius: {
+        panel: 18,
+        button: 12,
+        cell: 3
+    },
+
+    space: {
+        page: 16,
+        gap: 12,
+        topBar: 46,
+        bottomBar: 58
+    }
+};
+
+};
+
+window.__defs["src/ui/app.js"] = function (module, exports, require) {
+'use strict';
+
+var platform = require('../platform/tt.js');
+var theme = require('../render/theme.js');
+var save = require('../core/save.js');
+var ads = require('../ads/ad-manager.js');
+var levelLoader = require('../core/level.js');
+var levelSource = require('../../levels/index.js');
+
+/**
+ * 应用外壳：画布、布局、输入、屏幕路由。
+ *
+ * 屏幕（screen）约定：
+ *   enter(args)        进入
+ *   leave()            离开
+ *   draw(ctx, t)       绘制
+ *   onTouchStart(p) / onTouchMove(p) / onTouchEnd(p)
+ *   needsFrames        为 true 时有逐帧动画，RAF 会持续跑
+ */
+
+var canvas = null;
+var ctx = null;
+
+var app = {
+    W: 0,
+    H: 0,
+    dpr: 1,
+    safeTop: 0,
+    safeBottom: 0,
+
+    levels: [],
+    save: save,
+    ads: ads,
+
+    go: null,
+    invalidate: null,
+    toast: null
+};
+
+var screens = {};
+var current = null;
+var dirty = true;
+var lastTouch = { x: 0, y: 0 };
+
+function relayout() {
+    var info = platform.getSystemInfo();
+    app.dpr = info.pixelRatio || 1;
+    app.W = info.windowWidth;
+    app.H = info.windowHeight;
+
+    var safe = info.safeArea;
+    app.safeTop = safe && typeof safe.top === 'number' ? safe.top : (info.statusBarHeight || 0);
+    app.safeBottom = safe && typeof safe.bottom === 'number' ? Math.max(0, app.H - safe.bottom) : 0;
+    // 部分机型顶部状态栏给的是 0，兜个底
+    if (app.safeTop < 20) app.safeTop = 20;
+
+    canvas.width = Math.round(app.W * app.dpr);
+    canvas.height = Math.round(app.H * app.dpr);
+    ctx = canvas.getContext('2d');
+    ctx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+}
+
+function frame() {
+    var t = Date.now();
+    if (current && current.onTick) current.onTick(t);
+    if (dirty || (current && current.needsFrames)) {
+        dirty = false;
+        render(t);
+    }
+    requestAnimationFrame(frame);
+}
+
+function render(ts) {
+    if (!ctx) return;
+    ctx.clearRect(0, 0, app.W, app.H);
+    ctx.fillStyle = theme.color.bg;
+    ctx.fillRect(0, 0, app.W, app.H);
+    if (current && current.draw) current.draw(ctx, ts);
+}
+
+function pointFromEvent(e) {
+    var t = (e && e.changedTouches && e.changedTouches[0]) || (e && e.touches && e.touches[0]);
+    if (!t) return null;
+    return { x: t.clientX, y: t.clientY };
+}
+
+function bindInput() {
+    platform.onTouchStart(function (e) {
+        var p = pointFromEvent(e);
+        if (!p || !current) return;
+        lastTouch = p;
+        if (current.onTouchStart) current.onTouchStart(p);
+        dirty = true;
+    });
+
+    platform.onTouchMove(function (e) {
+        var p = pointFromEvent(e);
+        if (!p || !current || !current.onTouchMove) return;
+        // 节流：同一格内移动不重复派发，减少无意义重绘
+        if (Math.abs(p.x - lastTouch.x) < 2 && Math.abs(p.y - lastTouch.y) < 2) return;
+        lastTouch = p;
+        current.onTouchMove(p);
+        dirty = true;
+    });
+
+    platform.onTouchEnd(function (e) {
+        var p = pointFromEvent(e) || lastTouch;
+        if (!current || !current.onTouchEnd) return;
+        current.onTouchEnd(p);
+        dirty = true;
+    });
+
+    platform.onTouchCancel(function () {
+        if (current && current.onTouchEnd) current.onTouchEnd(lastTouch);
+        dirty = true;
+    });
+
+    // 切后台时让当前屏幕自己处理（暂停计时、停动画）
+    platform.onHide(function () {
+        if (current && current.onHide) current.onHide();
+    });
+    platform.onShow(function () {
+        if (current && current.onShow) current.onShow();
+        dirty = true;
+    });
+}
+
+function loadLevels() {
+    var list = [];
+    for (var i = 0; i < levelSource.length; i++) {
+        try {
+            list.push(levelLoader.parse(levelSource[i]));
+        } catch (e) {
+            console.error('[level] 解析失败', levelSource[i] && levelSource[i].id, e && e.message);
+        }
+    }
+    return list;
+}
+
+function start() {
+    canvas = platform.createCanvas();
+    if (!canvas) {
+        console.error('[app] 无法创建画布');
+        return;
+    }
+
+    relayout();
+    app.levels = loadLevels();
+
+    // 屏幕注册（延迟 require，避免循环依赖）
+    screens.home = require('./screens/home.js')(app);
+    screens.play = require('./screens/play.js')(app);
+    screens.settle = require('./screens/settle.js')(app);
+
+    app.go = function (name, args) {
+        var next = screens[name];
+        if (!next) return;
+        if (current && current.leave) current.leave();
+        current = next;
+        if (current.enter) current.enter(args || {});
+        dirty = true;
+    };
+
+    app.invalidate = function () {
+        dirty = true;
+    };
+
+    app.toast = function (title) {
+        platform.showToast({ title: title, icon: 'none' });
+    };
+
+    bindInput();
+    platform.showShareMenu();
+    app.go('home');
+
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(frame);
+    } else {
+        setInterval(frame, 16);
+    }
+}
+
+module.exports = {
+    start: start,
+    app: app
+};
+
+};
+
+window.__defs["src/ui/screens/home.js"] = function (module, exports, require) {
+'use strict';
+
+var theme = require('../../render/theme.js');
+var w = require('../widgets.js');
+var config = require('../../config.js');
+
+/**
+ * 首页：继续按钮 + 关卡列表。
+ * 注意：未通关的关卡**不显示图案名称**，否则"拼完才知道"就没悬念了。
+ */
+module.exports = function (app) {
+    var state = {
+        scroll: 0,
+        maxScroll: 0,
+        dragging: false,
+        dragStartY: 0,
+        dragStartScroll: 0,
+        moved: 0,
+        continueRect: null,
+        cardRects: []
+    };
+
+    function headerHeight() {
+        return app.safeTop + 118;
+    }
+
+    function bottomBarHeight() {
+        return 78 + app.safeBottom;
+    }
+
+    function listViewport() {
+        var top = headerHeight();
+        var bottom = app.H - bottomBarHeight();
+        return { top: top, height: Math.max(0, bottom - top) };
+    }
+
+    function cardHeight() {
+        return 66;
+    }
+
+    function cardGap() {
+        return 10;
+    }
+
+    function computeLayout() {
+        var vp = listViewport();
+        var n = app.levels.length;
+        var content = n * (cardHeight() + cardGap());
+        state.maxScroll = Math.max(0, content - vp.height);
+        if (state.scroll > state.maxScroll) state.scroll = state.maxScroll;
+        if (state.scroll < 0) state.scroll = 0;
+
+        var btnW = Math.min(280, app.W - 64);
+        state.continueRect = {
+            x: (app.W - btnW) / 2,
+            y: app.H - app.safeBottom - 60,
+            w: btnW,
+            h: 46
+        };
+    }
+
+    function firstUnfinished() {
+        for (var i = 0; i < app.levels.length; i++) {
+            if (!app.save.isDone(app.levels[i].id)) return i;
+        }
+        return 0;
+    }
+
+    function cardRect(i) {
+        var vp = listViewport();
+        return {
+            x: theme.space.page,
+            y: vp.top + i * (cardHeight() + cardGap()) - state.scroll,
+            w: app.W - theme.space.page * 2,
+            h: cardHeight()
+        };
+    }
+
+    return {
+        enter: function () {
+            computeLayout();
+        },
+
+        draw: function (ctx) {
+            var W = app.W;
+
+            // 标题
+            w.text(ctx, config.productName, W / 2, app.safeTop + 42, {
+                font: theme.font.title,
+                align: 'center',
+                color: theme.color.text
+            });
+            w.text(ctx, '拼到最后一颗才知道是什么', W / 2, app.safeTop + 68, {
+                font: theme.font.small,
+                align: 'center',
+                color: theme.color.sub
+            });
+
+            var done = app.save.doneCount();
+            var total = app.levels.length;
+            var coins = app.save.get().coins;
+
+            // 进度条
+            var barW = W - 96;
+            w.progressBar(ctx, { x: 48, y: app.safeTop + 84, w: barW, h: 6 }, total ? done / total : 0);
+
+            w.text(ctx, '已完成 ' + done + ' / ' + total, 20, app.safeTop + 106, {
+                font: theme.font.small, color: theme.color.sub
+            });
+            w.text(ctx, '金币 ' + coins, W - 20, app.safeTop + 106, {
+                font: theme.font.small, color: theme.color.gold, align: 'right'
+            });
+
+            // 列表
+            var vp = listViewport();
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(0, vp.top, W, vp.height);
+            ctx.clip();
+
+            state.cardRects = [];
+            for (var i = 0; i < app.levels.length; i++) {
+                var rect = cardRect(i);
+                state.cardRects.push(rect);
+                if (rect.y + rect.h < vp.top - 20 || rect.y > vp.top + vp.height + 20) continue;
+                drawCard(ctx, rect, app.levels[i], i);
+            }
+            ctx.restore();
+
+            // 继续按钮
+            if (state.continueRect) {
+                var allDone = done >= total;
+                w.button(ctx, state.continueRect, allDone ? '再拼一遍' : '继续拼豆', {
+                    style: allDone ? 'ghost' : 'primary'
+                });
+            }
+        },
+
+        onTouchStart: function (p) {
+            state.dragging = true;
+            state.dragStartY = p.y;
+            state.dragStartScroll = state.scroll;
+            state.moved = 0;
+        },
+
+        onTouchMove: function (p) {
+            if (!state.dragging) return;
+            var dy = p.y - state.dragStartY;
+            state.moved = Math.max(state.moved, Math.abs(dy));
+            if (state.maxScroll > 0) {
+                state.scroll = Math.max(0, Math.min(state.maxScroll, state.dragStartScroll - dy));
+                app.invalidate();
+            }
+        },
+
+        onTouchEnd: function (p) {
+            state.dragging = false;
+            if (state.moved > 10) return;  // 拖动过就不算点击
+
+            if (w.hit(state.continueRect, p.x, p.y)) {
+                app.go('play', { index: firstUnfinished() });
+                return;
+            }
+
+            for (var i = 0; i < state.cardRects.length; i++) {
+                if (w.hit(state.cardRects[i], p.x, p.y)) {
+                    app.go('play', { index: i });
+                    return;
+                }
+            }
+        }
+    };
+
+    function drawCard(ctx, rect, level, index) {
+        var done = app.save.isDone(level.id);
+        var rec = app.save.getLevel(level.id);
+
+        w.panel(ctx, rect, 14);
+
+        // 序号
+        var cx = rect.x + 34;
+        var cy = rect.y + rect.h / 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 17, 0, Math.PI * 2);
+        ctx.fillStyle = done ? theme.color.accent : '#EFEDF3';
+        ctx.fill();
+        w.text(ctx, String(index + 1), cx, cy + 1, {
+            font: theme.font.num,
+            align: 'center',
+            color: done ? '#FFFFFF' : theme.color.sub
+        });
+
+        var title = done && level.name ? level.name : '第 ' + (index + 1) + ' 关';
+        w.text(ctx, title, rect.x + 62, cy - 10, { font: theme.font.h1 });
+        w.text(ctx, level.size + '×' + level.size + ' · ' + level.palette.length + ' 色', rect.x + 62, cy + 12, {
+            font: theme.font.small,
+            color: theme.color.sub
+        });
+
+        if (done && rec && rec.bestMs) {
+            w.text(ctx, w.formatTime(rec.bestMs), rect.x + rect.w - 18, cy, {
+                font: theme.font.small,
+                color: theme.color.accent,
+                align: 'right'
+            });
+        } else {
+            w.text(ctx, '未开始', rect.x + rect.w - 18, cy, {
+                font: theme.font.small,
+                color: theme.color.sub,
+                align: 'right'
+            });
+        }
+    }
+};
+
+};
+
+window.__defs["src/ui/screens/play.js"] = function (module, exports, require) {
+'use strict';
+
+var theme = require('../../render/theme.js');
+var w = require('../widgets.js');
+var config = require('../../config.js');
+var platform = require('../../platform/tt.js');
+var sessionKit = require('../../core/session.js');
+var gridKit = require('../../core/grid.js');
+var GridRenderer = require('../../render/grid-renderer.js');
+
+/**
+ * 主玩法屏：网格 + 调色盘 + 工具栏。
+ */
+module.exports = function (app) {
+    var s = null;              // 当前会话
+    var renderer = null;
+    var layoutRects = null;
+
+    var dragging = false;
+    var lastCell = -1;
+    var banner = { text: '', until: 0 };
+    var lastSecond = -1;
+    var finishing = false;
+    var settleTimer = 0;
+
+    // ———————————————————— 布局 ————————————————————
+
+    function computeLayout() {
+        var pad = theme.space.page;
+        var topY = app.safeTop + 8;
+
+        var back = { x: 10, y: topY, w: 44, h: 32 };
+        var timerW = 62;
+        var barX = back.x + back.w + 8;
+        var bar = { x: barX, y: topY + 13, w: Math.max(40, app.W - barX - pad - timerW), h: 6 };
+        var timer = { x: app.W - pad - timerW, y: topY, w: timerW, h: 32 };
+
+        var gridTop = topY + back.h + 16;
+        var toolbarY = app.H - app.safeBottom - 56;
+        var reserve = 176;   // 调色盘 + 工具栏预留
+        var side = Math.min(app.W - pad * 2, app.H - gridTop - app.safeBottom - reserve);
+        side = Math.max(140, side);
+
+        var gridRect = { x: (app.W - side) / 2, y: gridTop, w: side, h: side };
+
+        var paletteTop = gridRect.y + side + 16;
+        var paletteAvail = toolbarY - 10 - paletteTop;
+
+        var n = s.level.palette.length;
+        if (!s.hintDots) n += 1;   // 神秘模式多一个"显示颜色"按钮位
+        var sw = 40;
+        var gap = 10;
+        var cols = Math.max(1, Math.floor((app.W - pad * 2 + gap) / (sw + gap)));
+        var rows = Math.ceil(n / cols);
+
+        // 一行装不下就缩色块
+        while (rows * (sw + gap) > paletteAvail && sw > 26 && cols > 1) {
+            sw -= 4;
+            cols = Math.max(1, Math.floor((app.W - pad * 2 + gap) / (sw + gap)));
+            rows = Math.ceil(n / cols);
+        }
+
+        var paletteRect = { x: pad, y: paletteTop, w: app.W - pad * 2, h: rows * (sw + gap) };
+
+        var btnW = (app.W - pad * 2 - 20) / 3;
+        var toolbar = {
+            y: toolbarY,
+            h: 44,
+            hint: { x: pad, y: toolbarY, w: btnW, h: 44 },
+            auto: { x: pad + btnW + 10, y: toolbarY, w: btnW, h: 44 },
+            reset: { x: pad + (btnW + 10) * 2, y: toolbarY, w: btnW, h: 44 }
+        };
+
+        layoutRects = {
+            back: back, bar: bar, timer: timer,
+            grid: gridRect, palette: paletteRect,
+            swatch: sw, gap: gap, cols: cols,
+            toolbar: toolbar
+        };
+
+        renderer.layout(gridRect, app.dpr);
+        renderer.paintFilled(s.grid);
+    }
+
+    function swatchRect(i) {
+        var L = layoutRects;
+        var col = i % L.cols;
+        var row = (i / L.cols) | 0;
+        return {
+            x: L.palette.x + col * (L.swatch + L.gap),
+            y: L.palette.y + row * (L.swatch + L.gap),
+            w: L.swatch,
+            h: L.swatch
+        };
+    }
+
+    // ———————————————————— 状态 ————————————————————
+
+    function remaining() {
+        return gridKit.remainingByColor(s.grid);
+    }
+
+    function firstPlayableColor(rem) {
+        for (var i = 0; i < rem.length; i++) {
+            if (rem[i] > 0) return i;
+        }
+        return 0;
+    }
+
+    function selectColor(index) {
+        s.selectedColor = index;
+        renderer.setSelected(index);
+        app.invalidate();
+    }
+
+    // ———————————————————— 玩法动作 ————————————————————
+
+    function fillAt(p) {
+        if (!s || finishing) return;
+        var idx = renderer.hitTest(p.x, p.y);
+        if (idx < 0) return;
+        if (idx === lastCell) return;
+        lastCell = idx;
+
+        var res = gridKit.fill(s.grid, idx, s.selectedColor);
+
+        if (res.ok) {
+            renderer.paintCell(s.grid, idx);
+            s.moves++;
+            if (app.save.get().settings.vibrate) platform.vibrateShort('light');
+
+            // 选中的颜色填完了，自动跳到下一个还有剩余的颜色
+            var rem = remaining();
+            if (rem[s.selectedColor] === 0) {
+                selectColor(firstPlayableColor(rem));
+            }
+
+            checkReveal();
+            if (res.done) complete();
+            app.invalidate();
+        } else if (res.reason === gridKit.REASON.WRONG) {
+            renderer.flash(idx);
+            s.wrong++;
+            if (app.save.get().settings.vibrate) platform.vibrateShort('medium');
+            app.invalidate();
+        }
+    }
+
+    function checkReveal() {
+        var stage = sessionKit.checkReveal(s);
+        if (!stage) return;
+        var pct = Math.round(gridKit.progress(s.grid) * 100);
+        if (s.revealStage === 1) {
+            banner = { text: pct + '% · 好像看出点什么了', until: Date.now() + 1500 };
+        } else if (s.revealStage === 2) {
+            banner = { text: pct + '% · 猜到了吗？', until: Date.now() + 1500 };
+        } else {
+            banner = { text: '100% · 全部拼完！', until: Date.now() + 1800 };
+        }
+    }
+
+    function complete() {
+        if (finishing) return;
+        finishing = true;
+        sessionKit.finish(s);
+
+        var ms = sessionKit.elapsedMs(s);
+        var rec = app.save.recordWin(s.level.id, ms, s.moves);
+        var coins = rec.firstClear ? 20 : 8;
+        app.save.addCoins(coins);
+        app.save.addStat('totalFilled', s.grid.total);
+
+        // 记住定时器，用户中途返回首页时要能取消（否则会被强行拉回结算页）
+        settleTimer = setTimeout(function () {
+            settleTimer = 0;
+            app.go('settle', {
+                level: s.level,
+                ms: ms,
+                moves: s.moves,
+                wrong: s.wrong,
+                coins: coins,
+                firstClear: rec.firstClear,
+                fromIndex: s._index
+            });
+        }, 1200);
+    }
+
+    function doHint() {
+        if (finishing) return;
+        if (s.adUsed.hint) {
+            app.toast('这张图的提示已经用过了');
+            return;
+        }
+        app.ads.showRewarded('hint').then(function (r) {
+            if (!r || !r.ok) return;
+            s.adUsed.hint = true;
+
+            var idx = gridKit.nextHint(s.grid);
+            if (idx < 0) return;
+
+            var need = s.grid.solution[idx];
+            selectColor(need);
+            renderer.flash(idx, 1400, '245,166,35');
+            app.invalidate();
+        });
+    }
+
+    function doAutoFill() {
+        if (finishing) return;
+        if (s.adUsed.autoFill) {
+            app.toast('这张图的机会已经用过了');
+            return;
+        }
+        app.ads.showRewarded('autoFill').then(function (r) {
+            if (!r || !r.ok) return;
+            s.adUsed.autoFill = true;
+
+            var idxs = gridKit.autoFill(s.grid, config.gameplay.autoFillCount);
+            for (var i = 0; i < idxs.length; i++) {
+                renderer.paintCell(s.grid, idxs[i]);
+                renderer.flash(idxs[i], 900, '76,125,240');
+            }
+            checkReveal();
+            if (gridKit.isDone(s.grid)) complete();
+            app.invalidate();
+        });
+    }
+
+    function doRevealDots() {
+        app.ads.showRewarded('revealDots').then(function (r) {
+            if (!r || !r.ok) return;
+            s.hintDots = true;
+            renderer.hintDots = true;
+            computeLayout();   // 重建底图
+            app.invalidate();
+        });
+    }
+
+    function doReset() {
+        gridKit.reset(s.grid);
+        s.moves = 0;
+        s.wrong = 0;
+        s.startedAt = Date.now();
+        s.revealStage = 0;
+        renderingReset();
+        app.invalidate();
+    }
+
+    function renderingReset() {
+        renderer.layout(layoutRects.grid, app.dpr);
+        renderer.paintFilled(s.grid);
+        selectColor(firstPlayableColor(remaining()));
+    }
+
+    // ———————————————————— 屏幕接口 ————————————————————
+
+    return {
+        needsFrames: false,
+
+        enter: function (args) {
+            var index = args && typeof args.index === 'number' ? args.index : 0;
+
+            // 关卡文件全部解析失败时不要崩，退回首页
+            if (!app.levels.length) {
+                s = null;
+                app.toast('关卡数据加载失败');
+                app.go('home');
+                return;
+            }
+
+            if (index < 0) index = 0;
+            if (index >= app.levels.length) index = app.levels.length - 1;
+
+            var level = app.levels[index];
+            var settings = app.save.get().settings;
+
+            s = sessionKit.create(level, { hintDots: settings.hintDots });
+            s._index = index;
+
+            renderer = new GridRenderer(level, { hintDots: s.hintDots, dpr: app.dpr });
+
+            dragging = false;
+            lastCell = -1;
+            finishing = false;
+            lastSecond = -1;
+            settleTimer = 0;
+            banner = { text: '', until: 0 };
+
+            computeLayout();
+            selectColor(firstPlayableColor(remaining()));
+            app.invalidate();
+        },
+
+        leave: function () {
+            dragging = false;
+            if (settleTimer) {
+                clearTimeout(settleTimer);
+                settleTimer = 0;
+            }
+            if (s) sessionKit.pause(s);
+        },
+
+        // 切后台暂停计时，避免"用时"把挂机时间也算进去
+        onHide: function () {
+            if (s) sessionKit.pause(s);
+        },
+
+        onShow: function () {
+            if (s) sessionKit.resume(s);
+            app.invalidate();
+        },
+
+        onTick: function (t) {
+            if (!s) return;
+
+            var animating = banner.until > t;
+            this.needsFrames = animating;
+
+            var sec = Math.floor(sessionKit.elapsedMs(s) / 1000);
+            if (sec !== lastSecond) {
+                lastSecond = sec;
+                app.invalidate();
+            }
+        },
+
+        draw: function (ctx, t) {
+            if (!s || !layoutRects) return;
+
+            var L = layoutRects;
+            var s_ = s;
+            var pct = Math.round(gridKit.progress(s_.grid) * 100);
+
+            // —— 顶栏 ——
+            w.text(ctx, '‹ 返回', L.back.x + 4, L.back.y + L.back.h / 2, {
+                font: theme.font.body, color: theme.color.sub
+            });
+            w.progressBar(ctx, L.bar, gridKit.progress(s_.grid), theme.color.accent);
+            w.text(ctx, w.formatTime(sessionKit.elapsedMs(s_)), L.timer.x + L.timer.w, L.timer.y + L.timer.h / 2, {
+                font: theme.font.num, align: 'right', color: theme.color.text
+            });
+            w.text(ctx, pct + '%', L.bar.x, L.bar.y + 20, {
+                font: theme.font.small, color: theme.color.sub
+            });
+
+            // —— 网格 ——
+            renderer.draw(ctx, s_.grid, t);
+
+            // —— 调色盘 ——
+            var rem = remaining();
+            for (var i = 0; i < s_.level.palette.length; i++) {
+                drawSwatch(ctx, swatchRect(i), i, rem[i]);
+            }
+            if (!s_.hintDots) {
+                var r = swatchRect(s_.level.palette.length);
+                w.button(ctx, r, '显色', {
+                    style: 'ghost', font: theme.font.small, radius: 10, badge: 'AD'
+                });
+            }
+
+            // —— 工具栏 ——
+            w.button(ctx, L.toolbar.hint, s_.adUsed.hint ? '提示已用' : '提示', {
+                style: s_.adUsed.hint ? 'ghost' : 'primary',
+                badge: s_.adUsed.hint ? '' : 'AD',
+                disabled: s_.adUsed.hint
+            });
+            w.button(ctx, L.toolbar.auto, s_.adUsed.autoFill ? '补豆已用' : '补 5 颗', {
+                style: s_.adUsed.autoFill ? 'ghost' : 'primary',
+                badge: s_.adUsed.autoFill ? '' : 'AD',
+                disabled: s_.adUsed.autoFill
+            });
+            w.button(ctx, L.toolbar.reset, '重来', { style: 'ghost' });
+
+            // —— 揭晓横幅 ——
+            if (banner.until > t) {
+                var alpha = Math.min(1, (banner.until - t) / 320);
+                var bw = Math.min(app.W - 64, 300);
+                var bh = 44;
+                var bx = (app.W - bw) / 2;
+                var by = L.grid.y + L.grid.h / 2 - bh / 2;
+                ctx.save();
+                ctx.globalAlpha = alpha;
+                w.fillRoundRect(ctx, bx, by, bw, bh, 22, 'rgba(24,24,30,0.82)');
+                w.text(ctx, banner.text, app.W / 2, by + bh / 2 + 0.5, {
+                    font: theme.font.num, align: 'center', color: '#FFFFFF'
+                });
+                ctx.restore();
+            }
+        },
+
+        onTouchStart: function (p) {
+            if (!s || !layoutRects) return;
+
+            if (w.hit(layoutRects.back, p.x, p.y)) {
+                app.go('home');
+                return;
+            }
+
+            if (w.hit(layoutRects.toolbar.hint, p.x, p.y)) { doHint(); return; }
+            if (w.hit(layoutRects.toolbar.auto, p.x, p.y)) { doAutoFill(); return; }
+            if (w.hit(layoutRects.toolbar.reset, p.x, p.y)) { doReset(); return; }
+
+            // 调色盘
+            var n = s.level.palette.length;
+            for (var i = 0; i < n; i++) {
+                if (w.hit(swatchRect(i), p.x, p.y)) {
+                    selectColor(i);
+                    return;
+                }
+            }
+            if (!s.hintDots && w.hit(swatchRect(n), p.x, p.y)) {
+                doRevealDots();
+                return;
+            }
+
+            // 网格：按下即开始拖拽填色
+            if (renderer.hitTest(p.x, p.y) >= 0) {
+                dragging = true;
+                lastCell = -1;
+                fillAt(p);
+            }
+        },
+
+        onTouchMove: function (p) {
+            if (!dragging || !config.gameplay.dragFill) return;
+            fillAt(p);
+        },
+
+        onTouchEnd: function () {
+            dragging = false;
+            lastCell = -1;
+        }
+    };
+
+    function drawSwatch(ctx, rect, index, left) {
+        var color = s.level.palette[index];
+        var selected = s.selectedColor === index;
+        var empty = left <= 0;
+
+        if (selected) {
+            w.roundRectPath(ctx, rect.x - 3, rect.y - 3, rect.w + 6, rect.h + 6, (rect.w + 6) / 2 + 2);
+            ctx.strokeStyle = theme.color.accent;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+
+        ctx.beginPath();
+        ctx.arc(rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w / 2 - 1, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+
+        if (empty) {
+            ctx.beginPath();
+            ctx.arc(rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w / 2 - 1, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.72)';
+            ctx.fill();
+        }
+
+        // 剩余数量角标
+        if (left > 0) {
+            ctx.beginPath();
+            ctx.arc(rect.x + rect.w - 4, rect.y + rect.h - 4, 8, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(0,0,0,0.55)';
+            ctx.fill();
+            w.text(ctx, String(left), rect.x + rect.w - 4, rect.y + rect.h - 3.5, {
+                font: '9px sans-serif', align: 'center', color: '#FFFFFF'
+            });
+        }
+    }
+};
+
+};
+
+window.__defs["src/ui/screens/settle.js"] = function (module, exports, require) {
+'use strict';
+
+var theme = require('../../render/theme.js');
+var w = require('../widgets.js');
+var config = require('../../config.js');
+var platform = require('../../platform/tt.js');
+
+/**
+ * 结算屏：揭晓成品 + 三个数据 + 分享 / 翻倍 / 下一张。
+ */
+module.exports = function (app) {
+    var data = null;
+    var rects = null;
+    var doubled = false;
+    var adTimer = 0;
+
+    function computeLayout() {
+        var panelW = Math.min(app.W - 40, 330);
+        var panelH = 436;
+        var px = (app.W - panelW) / 2;
+        var py = Math.max(app.safeTop + 10, (app.H - panelH) / 2 - 10);
+
+        var padX = 22;
+        var innerW = panelW - padX * 2;
+
+        var thumbSize = Math.min(154, innerW);
+
+        rects = {
+            panel: { x: px, y: py, w: panelW, h: panelH },
+            thumb: { x: px + (panelW - thumbSize) / 2, y: py + 70, w: thumbSize, h: thumbSize },
+            share: { x: px + padX, y: py + 268, w: innerW, h: 44 },
+            doubleBtn: { x: px + padX, y: py + 320, w: (innerW - 10) / 2, h: 44 },
+            next: { x: px + padX + (innerW - 10) / 2 + 10, y: py + 320, w: (innerW - 10) / 2, h: 44 },
+            home: { x: px + padX, y: py + 372, w: innerW, h: 36 }
+        };
+    }
+
+    function hasNext() {
+        return data && data.fromIndex + 1 < app.levels.length;
+    }
+
+    return {
+        enter: function (args) {
+            data = args || {};
+            doubled = false;
+            computeLayout();
+
+            // 结算完成后再弹插屏，避免打断"揭晓"的爽感
+            adTimer = setTimeout(function () {
+                adTimer = 0;
+                app.ads.maybeShowInterstitial();
+            }, 700);
+        },
+
+        leave: function () {
+            if (adTimer) {
+                clearTimeout(adTimer);
+                adTimer = 0;
+            }
+        },
+
+        draw: function (ctx) {
+            if (!rects) return;
+
+            // 遮罩
+            ctx.fillStyle = theme.color.mask;
+            ctx.fillRect(0, 0, app.W, app.H);
+
+            w.panel(ctx, rects.panel, 20);
+
+            var cx = app.W / 2;
+            var top = rects.panel.y;
+
+            w.text(ctx, '拼完了！', cx, top + 32, {
+                font: theme.font.title, align: 'center', color: theme.color.text
+            });
+
+            var name = data.level && data.level.name ? data.level.name : '神秘图案';
+            w.text(ctx, '「' + name + '」', cx, top + 56, {
+                font: theme.font.body, align: 'center', color: theme.color.sub
+            });
+
+            drawThumbnail(ctx, rects.thumb, data.level);
+
+            // 数据行
+            var statY = top + 244;
+            var cols = 3;
+            var colW = rects.panel.w / cols;
+            var stats = [
+                { label: '用时', value: w.formatTime(data.ms || 0) },
+                { label: '步数', value: String(data.moves || 0) },
+                { label: '金币', value: '+' + (data.coins || 0) }
+            ];
+            for (var i = 0; i < stats.length; i++) {
+                var sx = rects.panel.x + colW * i + colW / 2;
+                w.text(ctx, stats[i].value, sx, statY, {
+                    font: theme.font.num, align: 'center', color: theme.color.text
+                });
+                w.text(ctx, stats[i].label, sx, statY + 18, {
+                    font: theme.font.small, align: 'center', color: theme.color.sub
+                });
+            }
+
+            if (data.firstClear) {
+                w.text(ctx, '首次通关 · 已解锁图案名称', cx, top + 292, {
+                    font: theme.font.small, align: 'center', color: theme.color.gold
+                });
+            }
+
+            w.button(ctx, rects.share, '分享我的作品', { style: 'ghost' });
+            w.button(ctx, rects.doubleBtn, doubled ? '已翻倍' : '金币翻倍', {
+                style: doubled ? 'ghost' : 'primary',
+                badge: doubled ? '' : 'AD',
+                disabled: doubled
+            });
+            w.button(ctx, rects.next, hasNext() ? '下一张' : '回到首页', { style: 'primary' });
+            w.button(ctx, rects.home, '返回首页', { style: 'plain' });
+        },
+
+        onTouchStart: function (p) {
+            if (w.hit(rects.share, p.x, p.y)) { share(); return; }
+            if (w.hit(rects.doubleBtn, p.x, p.y) && !doubled) { doubleCoins(); return; }
+            if (w.hit(rects.next, p.x, p.y)) { goNext(); return; }
+            if (w.hit(rects.home, p.x, p.y)) { app.go('home'); return; }
+        },
+
+        onTouchEnd: function () {},
+        needsFrames: false
+    };
+
+    function share() {
+        platform.shareAppMessage({
+            title: config.share.title,
+            imageUrl: config.share.imageUrl || undefined,
+            query: 'level=' + (data.level ? data.level.id : '')
+        });
+    }
+
+    function doubleCoins() {
+        app.ads.showRewarded('doubleCoin').then(function (r) {
+            if (!r || !r.ok) return;
+            doubled = true;
+            app.save.addCoins(data.coins || 0);
+            app.toast('金币已翻倍');
+            app.invalidate();
+        });
+    }
+
+    function goNext() {
+        if (hasNext()) {
+            app.go('play', { index: data.fromIndex + 1 });
+        } else {
+            app.go('home');
+        }
+    }
+
+    function drawThumbnail(ctx, rect, level) {
+        if (!level) return;
+        var size = level.size;
+        var cell = rect.w / size;
+
+        w.fillRoundRect(ctx, rect.x - 6, rect.y - 6, rect.w + 12, rect.h + 12, 12, '#F2F0EC');
+
+        for (var i = 0; i < level.cells.length; i++) {
+            var c = level.cells[i];
+            if (c < 0) continue;
+            ctx.fillStyle = level.palette[c];
+            var x = rect.x + (i % size) * cell;
+            var y = rect.y + ((i / size) | 0) * cell;
+            // 加一点缝，像素感更像拼豆
+            var gap = cell > 3 ? 0.4 : 0;
+            ctx.fillRect(x + gap, y + gap, cell - gap, cell - gap);
+        }
+    }
+};
+
+};
+
+window.__defs["src/ui/widgets.js"] = function (module, exports, require) {
+'use strict';
+
+var theme = require('../render/theme.js');
+
+/** 兼容性更好的圆角矩形路径（部分小游戏基础库没有 ctx.roundRect） */
+function roundRectPath(ctx, x, y, w, h, r) {
+    var radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.arcTo(x + w, y, x + w, y + radius, radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
+    ctx.lineTo(x + radius, y + h);
+    ctx.arcTo(x, y + h, x, y + h - radius, radius);
+    ctx.lineTo(x, y + radius);
+    ctx.arcTo(x, y, x + radius, y, radius);
+    ctx.closePath();
+}
+
+function fillRoundRect(ctx, x, y, w, h, r, color) {
+    roundRectPath(ctx, x, y, w, h, r);
+    ctx.fillStyle = color;
+    ctx.fill();
+}
+
+function strokeRoundRect(ctx, x, y, w, h, r, color, lineWidth) {
+    roundRectPath(ctx, x, y, w, h, r);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth || 1;
+    ctx.stroke();
+}
+
+function hit(rect, x, y) {
+    return !!rect && x >= rect.x && y >= rect.y && x < rect.x + rect.w && y < rect.y + rect.h;
+}
+
+/**
+ * 画按钮，并把它的可点击区域返回（屏幕坐标）。
+ */
+function button(ctx, rect, label, opts) {
+    var o = opts || {};
+    var disabled = !!o.disabled;
+    var style = o.style || 'primary';
+
+    var bg = theme.color.accent;
+    var fg = '#FFFFFF';
+    var border = null;
+
+    if (style === 'ghost') {
+        bg = 'rgba(255,255,255,0.9)';
+        fg = theme.color.text;
+        border = theme.color.line;
+    } else if (style === 'plain') {
+        bg = 'transparent';
+        fg = theme.color.sub;
+    }
+
+    if (disabled) {
+        bg = 'rgba(0,0,0,0.06)';
+        fg = theme.color.sub;
+        border = null;
+    }
+
+    ctx.save();
+    if (bg !== 'transparent') {
+        fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, o.radius || theme.radius.button, bg);
+    }
+    if (border) {
+        strokeRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, o.radius || theme.radius.button, border, 1);
+    }
+    ctx.fillStyle = fg;
+    ctx.font = o.font || theme.font.body;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, rect.x + rect.w / 2, rect.y + rect.h / 2 + 0.5);
+
+    if (o.badge) {
+        // 角标：表示"看广告"
+        var bw = 26, bh = 14;
+        fillRoundRect(ctx, rect.x + rect.w - bw - 6, rect.y + 6, bw, bh, 7, 'rgba(0,0,0,0.18)');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = theme.font.small;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(o.badge, rect.x + rect.w - bw / 2 - 6, rect.y + 6 + bh / 2 + 0.5);
+    }
+    ctx.restore();
+
+    return rect;
+}
+
+function text(ctx, str, x, y, opts) {
+    var o = opts || {};
+    ctx.save();
+    ctx.fillStyle = o.color || theme.color.text;
+    ctx.font = o.font || theme.font.body;
+    ctx.textAlign = o.align || 'left';
+    ctx.textBaseline = o.baseline || 'middle';
+    ctx.fillText(str, x, y);
+    ctx.restore();
+}
+
+function panel(ctx, rect, radius) {
+    var r = radius === undefined ? theme.radius.panel : radius;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.10)';
+    ctx.shadowBlur = 16;
+    ctx.shadowOffsetY = 6;
+    fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, r, theme.color.panel);
+    ctx.restore();
+}
+
+/** 进度条 */
+function progressBar(ctx, rect, value, color) {
+    var r = rect.h / 2;
+    fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, r, 'rgba(0,0,0,0.07)');
+    var w = Math.max(0, Math.min(1, value)) * rect.w;
+    if (w > 0.5) {
+        fillRoundRect(ctx, rect.x, rect.y, Math.max(w, rect.h), rect.h, r, color || theme.color.accent);
+    }
+}
+
+/** 秒 → 01:23 */
+function formatTime(ms) {
+    var total = Math.max(0, Math.floor(ms / 1000));
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+module.exports = {
+    roundRectPath: roundRectPath,
+    fillRoundRect: fillRoundRect,
+    strokeRoundRect: strokeRoundRect,
+    hit: hit,
+    button: button,
+    text: text,
+    panel: panel,
+    progressBar: progressBar,
+    formatTime: formatTime
+};
+
+};
+
+window.__defs["levels/001.js"] = function (module, exports, require) {
+// 由 tools/make-samples.mjs 自动生成，不要手改。
+module.exports = {
+    id: "001",
+    name: "爱心",
+    size: 20,
+    palette: [
+        "#7A2B3A",
+        "#E8546B",
+        "#FF8FA0",
+        "#FFF1F3"
+    ],
+    grid: ".........................000....000........00111000011100......01111111111110.....0111111111111110....0111331111111110....0111331111111110....0111111111111110....0111111111111110.....01111111111110......01111111111110.......011111111110........011111111110.........0111111110...........00111100..............0110.................00....................................................................."
+};
+
+};
+
+window.__defs["levels/002.js"] = function (module, exports, require) {
+// 由 tools/make-samples.mjs 自动生成，不要手改。
+module.exports = {
+    id: "002",
+    name: "蘑菇",
+    size: 20,
+    palette: [
+        "#5E3226",
+        "#D8483C",
+        "#FFF6E9",
+        "#F0DCBE"
+    ],
+    grid: ".................................................00..............0000110000.........011111111110.......01122111222110.....0112221112221110....0112221111111110....0121111111111110....0122111221111110.....01111122111110......01111111111110.......001111111100..........01111110.............033330..............033330..............033330..............000000..............................................."
+};
+
+};
+
+window.__defs["levels/003.js"] = function (module, exports, require) {
+// 由 tools/make-samples.mjs 自动生成，不要手改。
+module.exports = {
+    id: "003",
+    name: "小猫",
+    size: 24,
+    palette: [
+        "#4A3A33",
+        "#F2A65A",
+        "#D9822B",
+        "#FFF7EE",
+        "#2B2B33"
+    ],
+    grid: "..............................................................................2..........2............22........22............232......232............2332....2332............233322223332...........23311111111332..........21111111111112..........21111111111112..........21111111111112.........2111144114411112........2111144334411112........2111143333411112.........21133322333112..........21133333333112...........213333333312............221133331122..............22111122..................2222.................................................................................."
+};
+
+};
+
+window.__defs["levels/index.js"] = function (module, exports, require) {
+// 由 tools/make-samples.mjs 自动生成，不要手改。
+// 新增关卡：把 xxx.js 放到本目录，并在下面的数组里追加 require。
+module.exports = [
+    require('./001.js'),
+    require('./002.js'),
+    require('./003.js')
+];
+
+};
+
+    window.__require('game.js', './game.js');
+})();
+</script>
+</body>
+</html>
