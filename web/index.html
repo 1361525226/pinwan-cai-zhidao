@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="theme-color" content="#F6F4F0">
+<meta name="theme-color" content="#F4F0E6">
 <title>拼完才知道 · 抖音小游戏</title>
 <style>
-  html,body{margin:0;padding:0;height:100%;background:#F6F4F0;overflow:hidden;
+  html,body{margin:0;padding:0;height:100%;background:#F4F0E6;overflow:hidden;
     -webkit-tap-highlight-color:transparent;overscroll-behavior:none;}
   #stage{position:fixed;inset:0;}
   #hint{position:fixed;left:0;right:0;bottom:72px;text-align:center;font:11px/1.4 -apple-system,"PingFang SC",sans-serif;
@@ -1115,21 +1115,190 @@ module.exports = {
 
 };
 
+window.__defs["src/render/bead.js"] = function (module, exports, require) {
+'use strict';
+
+var theme = require('./theme.js');
+
+/**
+ * 拼豆（拼拼豆豆 / perler bead）的通用画法。
+ *
+ * 一颗豆 = 本色圆 + 右下暗面 + 左上高光 + 中间孔 + 一圈墨线。
+ * 五层结构是从 claude-animated-shorts 的"卡片角色"画法搬过来的：
+ * 扁平色块 + 二色明暗 + 统一墨线，靠这三样撑住质感，不靠渐变。
+ *
+ * 网格里可能有 2000+ 颗豆，所以颜色换算全部走缓存。
+ */
+
+var _rgbCache = Object.create(null);
+var _mixCache = Object.create(null);
+
+function toRgb(hex) {
+    var key = String(hex || '#000000');
+    var hit = _rgbCache[key];
+    if (hit) return hit;
+
+    var s = key.charAt(0) === '#' ? key.slice(1) : key;
+    if (s.length === 3) s = s.charAt(0) + s.charAt(0) + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2);
+    var n = parseInt(s, 16);
+    var out = isNaN(n) ? [0, 0, 0] : [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    _rgbCache[key] = out;
+    return out;
+}
+
+function css(rgbArr) {
+    return 'rgb(' + rgbArr[0] + ',' + rgbArr[1] + ',' + rgbArr[2] + ')';
+}
+
+/** 混黑：k=0 原色，k=1 全黑 */
+function shade(hex, k) {
+    var key = hex + '|s' + k;
+    var hit = _mixCache[key];
+    if (hit) return hit;
+    var c = toRgb(hex);
+    var out = css([
+        Math.round(c[0] * (1 - k)),
+        Math.round(c[1] * (1 - k)),
+        Math.round(c[2] * (1 - k))
+    ]);
+    _mixCache[key] = out;
+    return out;
+}
+
+/** 混白：k=0 原色，k=1 全白 */
+function tint(hex, k) {
+    var key = hex + '|t' + k;
+    var hit = _mixCache[key];
+    if (hit) return hit;
+    var c = toRgb(hex);
+    var out = css([
+        Math.round(c[0] + (255 - c[0]) * k),
+        Math.round(c[1] + (255 - c[1]) * k),
+        Math.round(c[2] + (255 - c[2]) * k)
+    ]);
+    _mixCache[key] = out;
+    return out;
+}
+
+function alpha(hex, a) {
+    var c = toRgb(hex);
+    return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+
+/**
+ * 画一颗豆。
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} cx 圆心
+ * @param {number} cy
+ * @param {number} r 半径（豆子外沿）
+ * @param {string} color 本色
+ * @param {object} [opt]
+ * @param {number} [opt.scale=1] 整体缩放（落子弹出动画用）
+ * @param {boolean} [opt.hole=true] 是否画中间的孔
+ * @param {boolean} [opt.ink=true] 是否描墨线
+ * @param {number} [opt.inkAlpha=0.5]
+ */
+function drawBead(ctx, cx, cy, r, color, opt) {
+    if (!color || r < 0.7) return;
+    var o = opt || {};
+    var scale = o.scale === undefined ? 1 : o.scale;
+    var rad = r * scale;
+    if (rad < 0.7) return;
+
+    // 暗面整圆 → 本色圆向左上偏移，露出右下角的月牙
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fillStyle = shade(color, 0.2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx - rad * 0.07, cy - rad * 0.075, rad * 0.87, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+
+    // 左上高光：一点就够，不铺渐变
+    if (rad >= 2.4) {
+        ctx.globalAlpha = 0.42;
+        ctx.beginPath();
+        ctx.arc(cx - rad * 0.3, cy - rad * 0.34, rad * 0.22, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.globalAlpha = 1;
+    }
+
+    // 中间的孔：拼豆的灵魂，一眼就能认出是拼豆
+    if (o.hole !== false && rad >= 2.2) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad * 0.2, 0, Math.PI * 2);
+        ctx.fillStyle = shade(color, 0.42);
+        ctx.fill();
+        ctx.lineWidth = Math.max(0.5, rad * 0.06);
+        ctx.strokeStyle = alpha(theme.color.ink, 0.18);
+        ctx.stroke();
+    }
+
+    // 墨线：统一轮廓，比死黑柔和
+    if (o.ink !== false && rad >= 1.6) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.strokeStyle = alpha(theme.color.ink, o.inkAlpha === undefined ? 0.3 : o.inkAlpha);
+        ctx.lineWidth = Math.max(0.5, rad * 0.085);
+        ctx.stroke();
+    }
+}
+
+module.exports = {
+    toRgb: toRgb,
+    shade: shade,
+    tint: tint,
+    alpha: alpha,
+    drawBead: drawBead
+};
+
+};
+
 window.__defs["src/render/grid-renderer.js"] = function (module, exports, require) {
 'use strict';
 
 var platform = require('../platform/tt.js');
 var theme = require('./theme.js');
+var bead = require('./bead.js');
 var grid = require('../core/grid.js');
 
 /**
  * 网格渲染器。
  *
  * 性能策略（48x48 = 2304 格，逐格重绘会掉帧）：
- *   base 层：底色格子 + 网格线 + 颜色小点 —— 只在布局/模式变化时重建
- *   ink  层：已填的豆子 —— 每次落子只画那一格，增量累积
- *   每帧只做 2 次 drawImage + 覆盖层，拖拽连填也不掉帧
+ *   base 层：板底 + 网格线 + 颜色小点 —— 只在布局/模式变化时重建
+ *   ink  层：已落的豆子 —— 落子动画播完才提交到这里，之后不再重画
+ *   每帧只做 2 次 drawImage + 少量覆盖层，拖拽连填也不掉帧
+ *
+ * 落子反馈不再"填一格就画死"，而是先进入 _pop 队列，在主画布上播
+ * 190ms 的弹出 + 圈扩散，播完再提交进 ink 层。所以画面上永远只有
+ * 正在动的那几颗豆是实时绘制的。
  */
+
+var ROUND_MIN_CELL = 12;   // 格子够大才画成圆豆，小格子退化成像素块
+var POP_MS = 190;
+var RIPPLE_MS = 300;
+var CELEBRATE_MS = 1100;
+
+function easeOutBack(p) {
+    var c1 = 1.7;
+    var c3 = c1 + 1;
+    var q = p - 1;
+    return 1 + c3 * q * q * q + c1 * q * q;
+}
+
+function easeOutCubic(p) {
+    var q = 1 - p;
+    return 1 - q * q * q;
+}
+
+function clamp01(v) {
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
+}
+
 function GridRenderer(level, options) {
     var opt = options || {};
 
@@ -1147,8 +1316,9 @@ function GridRenderer(level, options) {
     this.inkCtx = null;
 
     this.selected = -1;
-    this._flash = Object.create(null);   // index -> 到期时间戳
-    this._pulse = 0;                     // 完成时的呼吸效果
+    this._flash = Object.create(null);     // index -> { until, dur, color }
+    this._pop = Object.create(null);       // index -> 开始时间（可略晚于 now，用来错峰）
+    this._celebrateAt = 0;
 }
 
 /** 设置绘制区域（屏幕坐标，CSS px） */
@@ -1156,7 +1326,12 @@ GridRenderer.prototype.layout = function (rect, dpr) {
     this.rect = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
     this.dpr = dpr || this.dpr;
     this.cell = this.rect.w / this.level.size;
-    this.round = this.cell >= 14;
+    this.round = this.cell >= ROUND_MIN_CELL;
+
+    this._pop = Object.create(null);
+    this._flash = Object.create(null);
+    this._celebrateAt = 0;
+
     this._buildLayers();
     this._buildBase();
 };
@@ -1167,6 +1342,7 @@ GridRenderer.prototype._buildLayers = function () {
 
     if (!this.base) this.base = platform.createCanvas();
     if (!this.ink) this.ink = platform.createCanvas();
+    if (!this.base || !this.ink) return;   // Node / 无画布环境
 
     this.base.width = pxW;
     this.base.height = pxH;
@@ -1182,6 +1358,8 @@ GridRenderer.prototype._buildLayers = function () {
 
 GridRenderer.prototype._buildBase = function () {
     var ctx = this.baseCtx;
+    if (!ctx) return;
+
     var size = this.level.size;
     var cell = this.cell;
     var palette = this.level.palette;
@@ -1189,44 +1367,44 @@ GridRenderer.prototype._buildBase = function () {
 
     ctx.clearRect(0, 0, this.rect.w, this.rect.h);
 
-    // 底板
-    ctx.fillStyle = theme.color.cellEmpty;
+    // 板底色
+    ctx.fillStyle = theme.color.board;
     ctx.fillRect(0, 0, this.rect.w, this.rect.h);
 
     var drawLines = cell >= 7;
     var inset = this.round ? cell * 0.06 : 0;
 
     for (var i = 0; i < cells.length; i++) {
-        var cx = (i % size) * cell;
-        var cy = ((i / size) | 0) * cell;
+        if (cells[i] < 0) continue;
 
-        // 颜色小点（引导模式）
-        if (this.hintDots && cells[i] >= 0) {
-            ctx.fillStyle = palette[cells[i]];
-            ctx.globalAlpha = 0.32;
+        var cx = (i % size) * cell + cell / 2;
+        var cy = (((i / size) | 0)) * cell + cell / 2;
+
+        if (this.hintDots) {
+            // 颜色小点：很低的存在感，落子后会被豆子完全盖住
+            ctx.fillStyle = bead.alpha(palette[cells[i]], 0.22);
             if (this.round) {
-                var r = Math.max(1.5, cell * 0.17);
                 ctx.beginPath();
-                ctx.arc(cx + cell / 2, cy + cell / 2, r, 0, Math.PI * 2);
+                ctx.arc(cx, cy, Math.max(1.4, cell * 0.15), 0, Math.PI * 2);
                 ctx.fill();
             } else {
                 var d = Math.max(2, Math.round(cell * 0.34));
-                ctx.fillRect(cx + (cell - d) / 2, cy + (cell - d) / 2, d, d);
+                ctx.fillRect(cx - d / 2, cy - d / 2, d, d);
             }
-            ctx.globalAlpha = 1;
-        } else if (!this.hintDots && inset > 0 && cells[i] >= 0) {
-            // 神秘模式下给一点点"这里有东西"的暗示，避免大片纯灰看不出轮廓
+        } else if (inset > 0) {
+            // 神秘模式：给一点点"这里有东西"的暗示，避免大片纯灰看不出轮廓
             ctx.fillStyle = theme.color.cellEmptyEdge;
             ctx.beginPath();
-            ctx.arc(cx + cell / 2, cy + cell / 2, cell * 0.32, 0, Math.PI * 2);
+            ctx.arc(cx, cy, cell * 0.3, 0, Math.PI * 2);
             ctx.fill();
         }
     }
 
-    // 网格线
+    // 网格线：细虚线，比实线更像板子上的定位格
     if (drawLines) {
-        ctx.strokeStyle = theme.color.cellEmptyEdge;
-        ctx.lineWidth = 0.5;
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([2, 3]);
+        ctx.strokeStyle = 'rgba(36,23,38,0.10)';
+        ctx.lineWidth = 1;
         ctx.beginPath();
         for (var k = 1; k < size; k++) {
             var p = Math.round(k * cell) + 0.5;
@@ -1236,54 +1414,90 @@ GridRenderer.prototype._buildBase = function () {
             ctx.lineTo(this.rect.w, p);
         }
         ctx.stroke();
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
     }
 };
 
-/** 重画并累积到 ink 层 */
+/** 重画并累积到 ink 层（布局变化 / 重来时用，不播动画） */
 GridRenderer.prototype.paintFilled = function (g) {
     if (!this.inkCtx) return;
+    this._pop = Object.create(null);
     this.inkCtx.clearRect(0, 0, this.rect.w, this.rect.h);
     for (var i = 0; i < g.filled.length; i++) {
         if (g.filled[i]) this._paintInkCell(i);
     }
 };
 
+/** 立刻落一颗豆（无动画） */
 GridRenderer.prototype.paintCell = function (g, index) {
+    if (!this.inkCtx) return;
+    delete this._pop[index];
     if (g.filled[index]) this._paintInkCell(index);
+};
+
+/**
+ * 让一颗豆"弹"进来。动画播完由 step() 提交进 ink 层。
+ * @param {number} [t] 当前时间戳
+ * @param {number} [delay] 延迟毫秒（补豆时错峰用）
+ */
+GridRenderer.prototype.popCell = function (index, t, delay) {
+    var now = t || Date.now();
+    this._pop[index] = now + (delay || 0);
+};
+
+/** 提交播完的动画、清理过期状态。每帧调一次。 */
+GridRenderer.prototype.step = function (t) {
+    for (var key in this._pop) {
+        if (t - this._pop[key] >= POP_MS) {
+            this._paintInkCell(key | 0);
+            delete this._pop[key];
+        }
+    }
+};
+
+/** 还有没有动画在跑（决定要不要持续出帧） */
+GridRenderer.prototype.busy = function (t) {
+    var now = t || Date.now();
+    for (var key in this._pop) {
+        if (now - this._pop[key] < POP_MS) return true;
+    }
+    if (this._celebrateAt && now - this._celebrateAt < CELEBRATE_MS) return true;
+    for (var f in this._flash) {
+        if (this._flash[f].until > now) return true;
+    }
+    return false;
+};
+
+/** 100% 揭晓：轻微推镜 + 一道扫光 */
+GridRenderer.prototype.celebrate = function (t) {
+    this._celebrateAt = t || Date.now();
 };
 
 GridRenderer.prototype._paintInkCell = function (index) {
     var size = this.level.size;
     var cell = this.cell;
     var ctx = this.inkCtx;
+    if (!ctx) return;
+
     var color = this.level.palette[this.level.cells[index]];
     if (!color) return;
 
-    var cx = (index % size) * cell;
-    var cy = ((index / size) | 0) * cell;
-
-    ctx.fillStyle = color;
+    var col = index % size;
+    var row = (index / size) | 0;
 
     if (this.round) {
-        var r = cell * 0.44;
-        var mx = cx + cell / 2;
-        var my = cy + cell / 2;
-
-        ctx.beginPath();
-        ctx.arc(mx, my, r, 0, Math.PI * 2);
-        ctx.fill();
-
-        // 高光，让"豆子"有塑料感
-        ctx.globalAlpha = 0.34;
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(mx - r * 0.3, my - r * 0.34, r * 0.34, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
+        bead.drawBead(ctx, (col + 0.5) * cell, (row + 0.5) * cell, cell * 0.455, color);
     } else {
-        // 小格子直接铺满，形成像素画
+        // 小格子直接铺满，形成像素画；右下压一道暗边，保持豆堆的层次
         var pad = cell > 3 ? 0.5 : 0;
-        ctx.fillRect(cx + pad, cy + pad, cell - pad * 2, cell - pad * 2);
+        var x = col * cell;
+        var y = row * cell;
+        ctx.fillStyle = color;
+        ctx.fillRect(x + pad, y + pad, cell - pad * 2, cell - pad * 2);
+        if (cell >= 5.2) {
+            ctx.fillStyle = bead.shade(color, 0.2);
+            ctx.fillRect(x + pad, y + cell - pad - cell * 0.14, cell - pad * 2, cell * 0.14);
+        }
     }
 };
 
@@ -1320,66 +1534,134 @@ GridRenderer.prototype.hitTest = function (x, y) {
  */
 GridRenderer.prototype.draw = function (ctx, g, t) {
     var r = this.rect;
+    var size = this.level.size;
+    var cell = this.cell;
+    var palette = this.level.palette;
+
+    // 100% 之后：推镜 4.5% + 呼吸，避免"画面定死"
+    var scale = 1;
+    if (this._celebrateAt) {
+        var cp = clamp01((t - this._celebrateAt) / 620);
+        scale = 1 + 0.045 * easeOutCubic(cp);
+    } else if (grid.isDone(g)) {
+        scale = 1 + 0.004 * Math.sin(t / 900);
+    }
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(r.x, r.y, r.w, r.h);
+    ctx.rect(r.x - cell, r.y - cell, r.w + cell * 2, r.h + cell * 2);
     ctx.clip();
+
+    if (scale !== 1) {
+        var mx = r.x + r.w / 2;
+        var my = r.y + r.h / 2;
+        ctx.translate(mx, my);
+        ctx.scale(scale, scale);
+        ctx.translate(-mx, -my);
+    }
 
     if (this.base) ctx.drawImage(this.base, r.x, r.y, r.w, r.h);
     if (this.ink) ctx.drawImage(this.ink, r.x, r.y, r.w, r.h);
 
-    var size = this.level.size;
-    var cell = this.cell;
+    // —— 正在播放落子动画的豆子 ——
+    for (var key in this._pop) {
+        var born = this._pop[key];
+        var age = t - born;
+        if (age < 0) continue;
+        var p = clamp01(age / POP_MS);
+        var idx = key | 0;
+        var color = palette[this.level.cells[idx]];
+        if (!color) continue;
 
-    // 选中颜色的空格高亮
-    if (this.selected >= 0) {
-        var pulse = 0.5 + 0.5 * Math.sin(t / 260);
-        ctx.strokeStyle = 'rgba(255,91,91,' + (0.35 + 0.45 * pulse).toFixed(3) + ')';
-        ctx.lineWidth = Math.max(1, cell * 0.06);
+        var cx = (idx % size) * cell + cell / 2 + r.x;
+        var cy = (((idx / size) | 0)) * cell + cell / 2 + r.y;
+
+        if (this.round) {
+            bead.drawBead(ctx, cx, cy, cell * 0.455, color, {
+                scale: 0.55 + 0.45 * easeOutBack(p)
+            });
+        } else {
+            var s = 0.6 + 0.4 * easeOutBack(p);
+            var half = cell * 0.5 * s;
+            ctx.fillStyle = color;
+            ctx.fillRect(cx - half, cy - half, half * 2, half * 2);
+        }
+
+        // 圈扩散
+        var rp = clamp01(age / RIPPLE_MS);
+        if (rp < 1) {
+            ctx.beginPath();
+            ctx.arc(cx, cy, cell * (0.5 + 0.55 * rp), 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(255,255,255,' + (0.5 * (1 - rp)).toFixed(3) + ')';
+            ctx.lineWidth = Math.max(1, cell * 0.08);
+            ctx.stroke();
+        }
+    }
+
+    // —— 选中颜色的空格提示：一圈很淡的呼吸环（只在引导模式下画，
+    //    神秘模式画了就等于把答案的轮廓交出去） ——
+    if (this.selected >= 0 && this.hintDots) {
+        var pulse = 0.5 + 0.5 * Math.sin(t / 300);
         ctx.beginPath();
         for (var i = 0; i < g.solution.length; i++) {
             if (g.filled[i] || g.solution[i] !== this.selected) continue;
-            var cx = r.x + (i % size) * cell;
-            var cy = r.y + ((i / size) | 0) * cell;
-            var pad = cell * 0.16;
-            ctx.rect(cx + pad, cy + pad, cell - pad * 2, cell - pad * 2);
+            var ix = (i % size) * cell + cell / 2 + r.x;
+            var iy = (((i / size) | 0)) * cell + cell / 2 + r.y;
+            ctx.moveTo(ix + cell * 0.29, iy);
+            ctx.arc(ix, iy, cell * 0.29, 0, Math.PI * 2);
         }
+        ctx.strokeStyle = 'rgba(255,91,91,' + (0.1 + 0.1 * pulse).toFixed(3) + ')';
+        ctx.lineWidth = 1;
         ctx.stroke();
     }
 
-    // 点错的红闪 / 提示的金闪
-    var hasFlash = false;
-    for (var key in this._flash) {
-        var f = this._flash[key];
+    // —— 点错的红闪 / 提示的金闪：闪的那一格左右轻抖 ——
+    for (var fk in this._flash) {
+        var f = this._flash[fk];
         if (f.until <= t) {
-            delete this._flash[key];
+            delete this._flash[fk];
             continue;
         }
-        hasFlash = true;
-        var idx = key | 0;
-        var fx = r.x + (idx % size) * cell;
-        var fy = r.y + ((idx / size) | 0) * cell;
+        var fi = fk | 0;
         var a = (f.until - t) / f.dur;
-        ctx.fillStyle = 'rgba(' + f.color + ',' + (0.55 * a).toFixed(3) + ')';
+        var shake = (Math.floor(t / 40) % 2 ? 1 : -1) * cell * 0.05 * a;
+        var fx = (fi % size) * cell + r.x + shake;
+        var fy = (((fi / size) | 0)) * cell + r.y;
+
+        ctx.fillStyle = 'rgba(' + f.color + ',' + (0.3 * a).toFixed(3) + ')';
         ctx.fillRect(fx, fy, cell, cell);
+        ctx.beginPath();
+        ctx.arc(fx + cell / 2, fy + cell / 2, cell * 0.42, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(' + f.color + ',' + (0.85 * a).toFixed(3) + ')';
+        ctx.lineWidth = Math.max(1, cell * 0.1);
+        ctx.stroke();
     }
 
-    // 完成时整片发光
-    if (grid.isDone(g)) {
-        var glow = 0.12 + 0.1 * Math.sin(t / 420);
-        ctx.fillStyle = 'rgba(255,255,255,' + glow.toFixed(3) + ')';
-        ctx.fillRect(r.x, r.y, r.w, r.h);
+    // —— 100%：一道斜向扫光 + 轻微提亮 ——
+    if (this._celebrateAt) {
+        var ca = t - this._celebrateAt;
+        var glow = 0.26 * Math.pow(1 - clamp01(ca / 520), 2);
+        if (glow > 0.005) {
+            ctx.fillStyle = 'rgba(255,255,255,' + glow.toFixed(3) + ')';
+            ctx.fillRect(r.x, r.y, r.w, r.h);
+        }
+
+        var gp = clamp01((ca - 180) / 680);
+        if (gp > 0 && gp < 1) {
+            var bandW = r.w * 0.45;
+            var bx = r.x - bandW + (r.w + bandW * 2) * easeOutCubic(gp);
+            ctx.beginPath();
+            ctx.moveTo(bx, r.y);
+            ctx.lineTo(bx + bandW, r.y);
+            ctx.lineTo(bx + bandW - r.h * 0.55, r.y + r.h);
+            ctx.lineTo(bx - r.h * 0.55, r.y + r.h);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(255,255,255,' + (0.32 * Math.sin(Math.PI * gp)).toFixed(3) + ')';
+            ctx.fill();
+        }
     }
 
     ctx.restore();
-
-    // 外框
-    ctx.strokeStyle = theme.color.line;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(r.x - 0.5, r.y - 0.5, r.w + 1, r.h + 1);
-
-    this._hasFlash = hasFlash;
 };
 
 module.exports = GridRenderer;
@@ -1391,22 +1673,36 @@ window.__defs["src/render/theme.js"] = function (module, exports, require) {
 
 /**
  * 设计令牌。改配色只改这里。
+ *
+ * 取色参考（借自 claude-animated-shorts 的 look 参数，换算到本项目）：
+ *   - 底色用暖纸白，不用纯白；最暗处只到墨紫 #241726，不压成死黑
+ *   - 拼豆本体：本色 + 右下暗面 + 左上高光 + 中间孔 → 塑料豆的立体感
+ *   - 线条：偏紫的近黑墨线，比纯黑柔和，和暖底色不打架
  */
 module.exports = {
     color: {
-        bg: '#F6F4F0',
-        bgDeep: '#ECE9E3',
-        panel: '#FFFFFF',
-        text: '#2B2B33',
-        sub: '#8C8C9A',
-        line: '#DEDCE4',
-        cellEmpty: '#E9E7EF',
-        cellEmptyEdge: '#DCDAE4',
+        bg: '#F4F0E6',
+        bgDeep: '#E7DFCE',
+        panel: '#FFFDF8',
+        panelEdge: 'rgba(36,23,38,0.14)',
+        text: '#2C2430',
+        sub: '#8B8395',
+        line: '#E1D9C9',
+
+        // 墨线（所有轮廓统一用它）
+        ink: '#241726',
+        // 拼豆板
+        board: '#E9E2D1',
+        boardEdge: '#D7CDB7',
+
+        cellEmpty: '#E9E2D1',
+        cellEmptyEdge: '#D7CDB7',
+
         accent: '#FF5B5B',
-        accentDark: '#E04646',
+        accentDark: '#D8443F',
         accent2: '#4C7DF0',
-        gold: '#F5A623',
-        mask: 'rgba(20,20,26,0.55)'
+        gold: '#F0A32E',
+        mask: 'rgba(24,18,26,0.58)'
     },
 
     font: {
@@ -1414,13 +1710,16 @@ module.exports = {
         h1: 'bold 19px sans-serif',
         body: '15px sans-serif',
         small: '12px sans-serif',
+        tiny: '10px sans-serif',
         num: 'bold 15px sans-serif',
         bigNum: 'bold 30px sans-serif'
     },
 
     radius: {
         panel: 18,
+        card: 14,
         button: 12,
+        pill: 22,
         cell: 3
     },
 
@@ -1428,7 +1727,15 @@ module.exports = {
         page: 16,
         gap: 12,
         topBar: 46,
-        bottomBar: 58
+        bottomBar: 58,
+        // 拼豆板相对网格区域的外扩（画"板子"用，不影响格子坐标）
+        boardPad: 8
+    },
+
+    shadow: {
+        soft: 'rgba(74,52,40,0.14)',
+        lifted: 'rgba(74,52,40,0.18)',
+        accent: 'rgba(255,91,91,0.30)'
     }
 };
 
@@ -1628,6 +1935,7 @@ window.__defs["src/ui/screens/home.js"] = function (module, exports, require) {
 'use strict';
 
 var theme = require('../../render/theme.js');
+var bead = require('../../render/bead.js');
 var w = require('../widgets.js');
 var config = require('../../config.js');
 
@@ -1711,13 +2019,22 @@ module.exports = function (app) {
         draw: function (ctx) {
             var W = app.W;
 
-            // 标题
-            w.text(ctx, config.productName, W / 2, app.safeTop + 42, {
+            drawBackdrop(ctx);
+
+            // 标题上方的小豆子装饰，把"拼豆"这件事先摆出来
+            var deco = ['#FF5B5B', '#F0A32E', '#4C7DF0'];
+            for (var d = 0; d < deco.length; d++) {
+                bead.drawBead(ctx, W / 2 + (d - 1) * 20, app.safeTop + 16, 6, deco[d], {
+                    scale: d === 1 ? 1.12 : 1
+                });
+            }
+
+            w.text(ctx, config.productName, W / 2, app.safeTop + 44, {
                 font: theme.font.title,
                 align: 'center',
                 color: theme.color.text
             });
-            w.text(ctx, '拼到最后一颗才知道是什么', W / 2, app.safeTop + 68, {
+            w.text(ctx, '拼到最后一颗才知道是什么', W / 2, app.safeTop + 70, {
                 font: theme.font.small,
                 align: 'center',
                 color: theme.color.sub
@@ -1729,12 +2046,12 @@ module.exports = function (app) {
 
             // 进度条
             var barW = W - 96;
-            w.progressBar(ctx, { x: 48, y: app.safeTop + 84, w: barW, h: 6 }, total ? done / total : 0);
+            w.progressBar(ctx, { x: 48, y: app.safeTop + 86, w: barW, h: 7 }, total ? done / total : 0);
 
-            w.text(ctx, '已完成 ' + done + ' / ' + total, 20, app.safeTop + 106, {
+            w.text(ctx, '已完成 ' + done + ' / ' + total, 20, app.safeTop + 108, {
                 font: theme.font.small, color: theme.color.sub
             });
-            w.text(ctx, '金币 ' + coins, W - 20, app.safeTop + 106, {
+            w.text(ctx, '金币 ' + coins, W - 20, app.safeTop + 108, {
                 font: theme.font.small, color: theme.color.gold, align: 'right'
             });
 
@@ -1753,6 +2070,19 @@ module.exports = function (app) {
                 drawCard(ctx, rect, app.levels[i], i);
             }
             ctx.restore();
+
+            // 关卡不多时下面会空出一大块，用一张"怎么玩"的小卡片撑住
+            var listBottom = vp.top + app.levels.length * (cardHeight() + cardGap()) - state.scroll;
+            var roomBelow = app.H - bottomBarHeight() - 16 - listBottom;
+            if (roomBelow >= 108) {
+                drawTips(ctx, {
+                    x: theme.space.page,
+                    y: listBottom + 12,
+                    w: app.W - theme.space.page * 2,
+                    h: Math.min(96, roomBelow - 12)
+                });
+                drawOrnament(ctx, listBottom + 124, app.H - bottomBarHeight() - 24);
+            }
 
             // 继续按钮
             if (state.continueRect) {
@@ -1798,31 +2128,136 @@ module.exports = function (app) {
         }
     };
 
+    /** 顶部一层很淡的暖光，避免整屏一个平色 */
+    function drawBackdrop(ctx) {
+        if (typeof ctx.createRadialGradient !== 'function') return;
+        var g = ctx.createRadialGradient(
+            app.W / 2, app.safeTop + 30, 8,
+            app.W / 2, app.safeTop + 30, app.W * 0.95
+        );
+        g.addColorStop(0, 'rgba(255,255,255,0.85)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, app.W, app.H);
+    }
+
+    /**
+     * 背景装饰：用豆子排一个问号。
+     * 名字叫"拼完才知道"，上半屏全是已知的关卡，下半屏空着就用问号填，
+     * 透明度压到很低，只当纹理。
+     */
+    function drawOrnament(ctx, top, bottom) {
+        var shape = [
+            '.###.',
+            '##.##',
+            '....#',
+            '...#.',
+            '..#..',
+            '..#..',
+            '.....',
+            '..#..'
+        ];
+        var step = 15;
+        var h = shape.length * step;
+        if (bottom - top < h + 16) return;
+
+        var ox = (app.W - 5 * step) / 2;
+        var oy = top + (bottom - top - h) / 2;
+
+        ctx.save();
+        ctx.globalAlpha = 0.3;
+        for (var r = 0; r < shape.length; r++) {
+            for (var c = 0; c < shape[r].length; c++) {
+                if (shape[r].charAt(c) !== '#') continue;
+                bead.drawBead(ctx, ox + c * step + step / 2, oy + r * step + step / 2,
+                    step * 0.42, theme.color.accent, { hole: false, inkAlpha: 0.2 });
+            }
+        }
+        ctx.restore();
+    }
+
+    /** "怎么玩"小卡片：三行，每行一颗豆当项目符号 */
+    function drawTips(ctx, rect) {
+        var rows = [
+            { dot: theme.color.accent, text: '选颜色，在板上按住拖拽，连着填' },
+            { dot: theme.color.gold, text: '30% / 60% 分段揭晓，100% 才知道是什么' },
+            { dot: theme.color.accent2, text: '填错了会红一下，用「提示」救场' }
+        ];
+        w.plate(ctx, rect, theme.radius.card, {
+            fill: 'rgba(255,253,248,0.72)',
+            shadowColor: 'rgba(74,52,40,0.08)',
+            shadowBlur: 10,
+            shadowOffsetY: 3,
+            edge: 'rgba(36,23,38,0.08)'
+        });
+
+        var stepY = rect.h / rows.length;
+        for (var i = 0; i < rows.length; i++) {
+            var y = rect.y + stepY * (i + 0.5);
+            bead.drawBead(ctx, rect.x + 20, y, 5.5, rows[i].dot, { hole: false });
+            w.text(ctx, rows[i].text, rect.x + 36, y + 0.5, {
+                font: theme.font.small, color: theme.color.sub
+            });
+        }
+    }
+
     function drawCard(ctx, rect, level, index) {
         var done = app.save.isDone(level.id);
         var rec = app.save.getLevel(level.id);
 
-        w.panel(ctx, rect, 14);
+        w.plate(ctx, rect, theme.radius.card, {
+            shadowColor: theme.shadow.soft,
+            shadowBlur: 12,
+            shadowOffsetY: 3
+        });
 
-        // 序号
+        // 序号位：没通关是个"空板位"，通关了是一颗填好的红豆
         var cx = rect.x + 34;
         var cy = rect.y + rect.h / 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, 17, 0, Math.PI * 2);
-        ctx.fillStyle = done ? theme.color.accent : '#EFEDF3';
-        ctx.fill();
-        w.text(ctx, String(index + 1), cx, cy + 1, {
-            font: theme.font.num,
-            align: 'center',
-            color: done ? '#FFFFFF' : theme.color.sub
-        });
+        if (done) {
+            bead.drawBead(ctx, cx, cy, 15, theme.color.accent);
+            w.text(ctx, String(index + 1), cx, cy + 0.5, {
+                font: theme.font.num,
+                align: 'center',
+                color: '#FFFFFF'
+            });
+            bead.drawBead(ctx, cx + 12, cy - 12, 4, theme.color.gold, { hole: false });
+        } else {
+            ctx.beginPath();
+            ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+            ctx.fillStyle = theme.color.board;
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(36,23,38,0.18)';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            w.text(ctx, String(index + 1), cx, cy + 0.5, {
+                font: theme.font.num,
+                align: 'center',
+                color: theme.color.sub
+            });
+        }
 
         var title = done && level.name ? level.name : '第 ' + (index + 1) + ' 关';
         w.text(ctx, title, rect.x + 62, cy - 10, { font: theme.font.h1 });
-        w.text(ctx, level.size + '×' + level.size + ' · ' + level.palette.length + ' 色', rect.x + 62, cy + 12, {
+
+        var meta = level.size + '×' + level.size + ' · ' + level.palette.length + ' 色';
+        w.text(ctx, meta, rect.x + 62, cy + 12, {
             font: theme.font.small,
             color: theme.color.sub
         });
+
+        // 调色盘预览：这一关一共要用哪几种颜色
+        ctx.save();
+        ctx.font = theme.font.small;
+        var metaW = ctx.measureText ? ctx.measureText(meta).width : 70;
+        ctx.restore();
+        var dotX = rect.x + 62 + metaW + 12;
+        var maxDots = Math.min(level.palette.length, 6);
+        for (var s = 0; s < maxDots; s++) {
+            bead.drawBead(ctx, dotX + s * 12, cy + 12, 4, level.palette[s], {
+                hole: false, inkAlpha: 0.3
+            });
+        }
 
         if (done && rec && rec.bestMs) {
             w.text(ctx, w.formatTime(rec.bestMs), rect.x + rect.w - 18, cy, {
@@ -1846,6 +2281,7 @@ window.__defs["src/ui/screens/play.js"] = function (module, exports, require) {
 'use strict';
 
 var theme = require('../../render/theme.js');
+var bead = require('../../render/bead.js');
 var w = require('../widgets.js');
 var config = require('../../config.js');
 var platform = require('../../platform/tt.js');
@@ -1863,10 +2299,11 @@ module.exports = function (app) {
 
     var dragging = false;
     var lastCell = -1;
-    var banner = { text: '', until: 0 };
+    var banner = { text: '', until: 0, at: 0 };
     var lastSecond = -1;
     var finishing = false;
     var settleTimer = 0;
+    var paletteColors = [];    // 本关真正用到的颜色下标（0 颗的颜色不放出来）
 
     // ———————————————————— 布局 ————————————————————
 
@@ -1877,35 +2314,63 @@ module.exports = function (app) {
         var back = { x: 10, y: topY, w: 44, h: 32 };
         var timerW = 62;
         var barX = back.x + back.w + 8;
-        var bar = { x: barX, y: topY + 13, w: Math.max(40, app.W - barX - pad - timerW), h: 6 };
+        var bar = { x: barX, y: topY + 12, w: Math.max(40, app.W - barX - pad - timerW), h: 8 };
         var timer = { x: app.W - pad - timerW, y: topY, w: timerW, h: 32 };
 
         var gridTop = topY + back.h + 16;
         var toolbarY = app.H - app.safeBottom - 56;
-        var reserve = 176;   // 调色盘 + 工具栏预留
-        var side = Math.min(app.W - pad * 2, app.H - gridTop - app.safeBottom - reserve);
-        side = Math.max(140, side);
+        var widthSide = app.W - pad * 2;
 
-        var gridRect = { x: (app.W - side) / 2, y: gridTop, w: side, h: side };
-
-        var paletteTop = gridRect.y + side + 16;
-        var paletteAvail = toolbarY - 10 - paletteTop;
-
-        var n = s.level.palette.length;
+        // 从上往下排：板子 → 横幅槽 → 调色盘 → 揭晓里程条 → 工具栏
+        var n = paletteColors.length;
         if (!s.hintDots) n += 1;   // 神秘模式多一个"显示颜色"按钮位
-        var sw = 40;
-        var gap = 10;
-        var cols = Math.max(1, Math.floor((app.W - pad * 2 + gap) / (sw + gap)));
-        var rows = Math.ceil(n / cols);
 
-        // 一行装不下就缩色块
-        while (rows * (sw + gap) > paletteAvail && sw > 26 && cols > 1) {
+        var bannerSlot = { gap: 8, h: 40 };
+        var bannerBlock = bannerSlot.gap + bannerSlot.h;
+        var paletteGap = 14;
+        var mileBlock = 18 + 54;   // 间距 + 高
+
+        var sw = 46;
+        var gap = 12;
+        var cols = Math.max(1, Math.floor((widthSide + gap) / (sw + gap)));
+        var rows = Math.ceil(n / cols);
+        var paletteH = rows * (sw + gap);
+
+        var bottomLimit = toolbarY - 10;
+        var room = function () {
+            return bottomLimit - gridTop - bannerBlock - paletteGap - paletteH - mileBlock;
+        };
+        var side = Math.max(140, Math.min(widthSide, room()));
+
+        // 竖直空间不够：先缩色块，让板子吃满宽度
+        while (room() < widthSide && sw > 30) {
             sw -= 4;
-            cols = Math.max(1, Math.floor((app.W - pad * 2 + gap) / (sw + gap)));
+            cols = Math.max(1, Math.floor((widthSide + gap) / (sw + gap)));
             rows = Math.ceil(n / cols);
+            paletteH = rows * (sw + gap);
+            side = Math.max(140, Math.min(widthSide, room()));
         }
 
-        var paletteRect = { x: pad, y: paletteTop, w: app.W - pad * 2, h: rows * (sw + gap) };
+        // 还挤就先撤掉里程条
+        var showMile = bottomLimit - (gridTop + side + bannerBlock + paletteGap + paletteH) >= mileBlock;
+        if (!showMile) {
+            mileBlock = 0;
+            side = Math.max(140, Math.min(widthSide, room()));
+        }
+
+        var gridRect = { x: (app.W - side) / 2, y: gridTop, w: side, h: side };
+        var bannerRect = {
+            x: pad, y: gridRect.y + side + bannerSlot.gap,
+            w: widthSide, h: bannerSlot.h
+        };
+        var paletteRect = {
+            x: pad, y: bannerRect.y + bannerSlot.h + paletteGap,
+            w: widthSide, h: paletteH
+        };
+        var mileRect = showMile ? {
+            x: pad, y: paletteRect.y + paletteH + 18,
+            w: widthSide, h: 54
+        } : null;
 
         var btnW = (app.W - pad * 2 - 20) / 3;
         var toolbar = {
@@ -1918,7 +2383,7 @@ module.exports = function (app) {
 
         layoutRects = {
             back: back, bar: bar, timer: timer,
-            grid: gridRect, palette: paletteRect,
+            grid: gridRect, banner: bannerRect, palette: paletteRect, mile: mileRect,
             swatch: sw, gap: gap, cols: cols,
             toolbar: toolbar
         };
@@ -1958,6 +2423,16 @@ module.exports = function (app) {
         app.invalidate();
     }
 
+    /** 本关实际用到的颜色（生图工具偶尔会留下 0 颗的颜色，不放出来占位） */
+    function buildPaletteColors() {
+        paletteColors = [];
+        var counts = s.level.countsByColor;
+        for (var i = 0; i < counts.length; i++) {
+            if (counts[i] > 0) paletteColors.push(i);
+        }
+        if (!paletteColors.length) paletteColors.push(0);
+    }
+
     // ———————————————————— 玩法动作 ————————————————————
 
     function fillAt(p) {
@@ -1970,7 +2445,7 @@ module.exports = function (app) {
         var res = gridKit.fill(s.grid, idx, s.selectedColor);
 
         if (res.ok) {
-            renderer.paintCell(s.grid, idx);
+            renderer.popCell(idx, Date.now());
             s.moves++;
             if (app.save.get().settings.vibrate) platform.vibrateShort('light');
 
@@ -1995,12 +2470,13 @@ module.exports = function (app) {
         var stage = sessionKit.checkReveal(s);
         if (!stage) return;
         var pct = Math.round(gridKit.progress(s.grid) * 100);
+        var now = Date.now();
         if (s.revealStage === 1) {
-            banner = { text: pct + '% · 好像看出点什么了', until: Date.now() + 1500 };
+            banner = { text: pct + '% · 好像看出点什么了', until: now + 1500, at: now };
         } else if (s.revealStage === 2) {
-            banner = { text: pct + '% · 猜到了吗？', until: Date.now() + 1500 };
+            banner = { text: pct + '% · 猜到了吗？', until: now + 1500, at: now };
         } else {
-            banner = { text: '100% · 全部拼完！', until: Date.now() + 1800 };
+            banner = { text: '100% · 全部拼完！', until: now + 1800, at: now };
         }
     }
 
@@ -2008,6 +2484,7 @@ module.exports = function (app) {
         if (finishing) return;
         finishing = true;
         sessionKit.finish(s);
+        renderer.celebrate(Date.now());
 
         var ms = sessionKit.elapsedMs(s);
         var rec = app.save.recordWin(s.level.id, ms, s.moves);
@@ -2061,8 +2538,9 @@ module.exports = function (app) {
             s.adUsed.autoFill = true;
 
             var idxs = gridKit.autoFill(s.grid, config.gameplay.autoFillCount);
+            var now = Date.now();
             for (var i = 0; i < idxs.length; i++) {
-                renderer.paintCell(s.grid, idxs[i]);
+                renderer.popCell(idxs[i], now, i * 55);
                 renderer.flash(idxs[i], 900, '76,125,240');
             }
             checkReveal();
@@ -2121,6 +2599,7 @@ module.exports = function (app) {
 
             s = sessionKit.create(level, { hintDots: settings.hintDots });
             s._index = index;
+            buildPaletteColors();
 
             renderer = new GridRenderer(level, { hintDots: s.hintDots, dpr: app.dpr });
 
@@ -2129,7 +2608,8 @@ module.exports = function (app) {
             finishing = false;
             lastSecond = -1;
             settleTimer = 0;
-            banner = { text: '', until: 0 };
+            banner = { text: '', until: 0, at: 0 };
+            this.needsFrames = false;
 
             computeLayout();
             selectColor(firstPlayableColor(remaining()));
@@ -2158,7 +2638,11 @@ module.exports = function (app) {
         onTick: function (t) {
             if (!s) return;
 
-            var animating = banner.until > t;
+            // 落子动画播完的豆子在这里提交进 ink 层
+            renderer.step(t);
+
+            var animating = banner.until > t || renderer.busy(t);
+            if (animating !== this.needsFrames) app.invalidate();
             this.needsFrames = animating;
 
             var sec = Math.floor(sessionKit.elapsedMs(s) / 1000);
@@ -2187,20 +2671,47 @@ module.exports = function (app) {
                 font: theme.font.small, color: theme.color.sub
             });
 
-            // —— 网格 ——
+            // —— 网格（外面套一层"拼豆板"） ——
+            var bp = theme.space.boardPad;
+            w.plate(ctx, {
+                x: L.grid.x - bp, y: L.grid.y - bp,
+                w: L.grid.w + bp * 2, h: L.grid.h + bp * 2
+            }, 14, {
+                fill: theme.color.board,
+                shadowColor: theme.shadow.lifted,
+                shadowBlur: 20,
+                shadowOffsetY: 8,
+                edge: 'rgba(36,23,38,0.16)'
+            });
+
             renderer.draw(ctx, s_.grid, t);
 
-            // —— 调色盘 ——
+            // —— 调色盘：垫一层白色托盘，浅色豆也看得清 ——
             var rem = remaining();
-            for (var i = 0; i < s_.level.palette.length; i++) {
-                drawSwatch(ctx, swatchRect(i), i, rem[i]);
+            var tray = {
+                x: L.palette.x - 6, y: L.palette.y - 8,
+                w: L.palette.w + 12, h: L.palette.h - L.gap + 16
+            };
+            w.plate(ctx, tray, 16, {
+                fill: theme.color.panel,
+                shadowColor: theme.shadow.soft,
+                shadowBlur: 12,
+                shadowOffsetY: 4,
+                edge: 'rgba(36,23,38,0.08)'
+            });
+
+            for (var pi = 0; pi < paletteColors.length; pi++) {
+                var ci = paletteColors[pi];
+                drawSwatch(ctx, swatchRect(pi), ci, rem[ci]);
             }
             if (!s_.hintDots) {
-                var r = swatchRect(s_.level.palette.length);
-                w.button(ctx, r, '显色', {
+                w.button(ctx, swatchRect(paletteColors.length), '显色', {
                     style: 'ghost', font: theme.font.small, radius: 10, badge: 'AD'
                 });
             }
+
+            // —— 揭晓里程：让玩家知道 30% / 60% / 100% 各会发生什么 ——
+            if (L.mile) drawMilestones(ctx, L.mile, pct);
 
             // —— 工具栏 ——
             w.button(ctx, L.toolbar.hint, s_.adUsed.hint ? '提示已用' : '提示', {
@@ -2215,18 +2726,28 @@ module.exports = function (app) {
             });
             w.button(ctx, L.toolbar.reset, '重来', { style: 'ghost' });
 
-            // —— 揭晓横幅 ——
+            // —— 揭晓横幅：落在板子下方的专属槽位，不挡刚拼出来的画 ——
             if (banner.until > t) {
                 var alpha = Math.min(1, (banner.until - t) / 320);
+                var bp2 = Math.min(1, (t - banner.at) / 240);
+                var pop = 0.88 + 0.12 * (1 - Math.pow(1 - bp2, 3)) + 0.035 * Math.sin(bp2 * Math.PI);
                 var bw = Math.min(app.W - 64, 300);
-                var bh = 44;
+                var bh = L.banner.h;
                 var bx = (app.W - bw) / 2;
-                var by = L.grid.y + L.grid.h / 2 - bh / 2;
+                var by = L.banner.y;
+                var cx0 = app.W / 2;
+                var cy0 = by + bh / 2;
+
                 ctx.save();
                 ctx.globalAlpha = alpha;
-                w.fillRoundRect(ctx, bx, by, bw, bh, 22, 'rgba(24,24,30,0.82)');
-                w.text(ctx, banner.text, app.W / 2, by + bh / 2 + 0.5, {
-                    font: theme.font.num, align: 'center', color: '#FFFFFF'
+                ctx.translate(cx0, cy0);
+                ctx.scale(pop, pop);
+                ctx.translate(-cx0, -cy0);
+
+                w.pill(ctx, { x: bx, y: by, w: bw, h: bh }, 'rgba(36,23,38,0.90)');
+                bead.drawBead(ctx, bx + 24, cy0, 6, theme.color.gold, { hole: false, inkAlpha: 0.3 });
+                w.text(ctx, banner.text, app.W / 2 + 6, cy0 + 0.5, {
+                    font: theme.font.num, align: 'center', color: '#FFF8EC'
                 });
                 ctx.restore();
             }
@@ -2245,14 +2766,13 @@ module.exports = function (app) {
             if (w.hit(layoutRects.toolbar.reset, p.x, p.y)) { doReset(); return; }
 
             // 调色盘
-            var n = s.level.palette.length;
-            for (var i = 0; i < n; i++) {
+            for (var i = 0; i < paletteColors.length; i++) {
                 if (w.hit(swatchRect(i), p.x, p.y)) {
-                    selectColor(i);
+                    selectColor(paletteColors[i]);
                     return;
                 }
             }
-            if (!s.hintDots && w.hit(swatchRect(n), p.x, p.y)) {
+            if (!s.hintDots && w.hit(swatchRect(paletteColors.length), p.x, p.y)) {
                 doRevealDots();
                 return;
             }
@@ -2276,37 +2796,111 @@ module.exports = function (app) {
         }
     };
 
+    /**
+     * 揭晓里程：30% / 60% / 100% 三个节点。
+     * 让"拼完才知道"的节奏先被看见，也给下半屏一点内容。
+     */
+    function drawMilestones(ctx, rect, pct) {
+        var nodes = [
+            { at: 30, label: '露轮廓' },
+            { at: 60, label: '看出大概' },
+            { at: 100, label: '全揭晓' }
+        ];
+        var padX = 28;
+        var y = rect.y + 15;
+        var x0 = rect.x + padX;
+        var span = rect.w - padX * 2;
+
+        w.fillRoundRect(ctx, x0, y - 1.5, span, 3, 1.5, 'rgba(36,23,38,0.09)');
+        var fillW = span * Math.min(1, pct / 100);
+        if (fillW > 2) {
+            w.fillRoundRect(ctx, x0, y - 1.5, fillW, 3, 1.5, 'rgba(255,91,91,0.5)');
+        }
+
+        for (var i = 0; i < nodes.length; i++) {
+            var nx = x0 + span * (nodes[i].at / 100);
+            var reached = pct >= nodes[i].at;
+
+            if (reached) {
+                bead.drawBead(ctx, nx, y, 8, theme.color.accent, { hole: false });
+            } else {
+                ctx.beginPath();
+                ctx.arc(nx, y, 8, 0, Math.PI * 2);
+                ctx.fillStyle = theme.color.panel;
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(36,23,38,0.18)';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.arc(nx, y, 3, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(36,23,38,0.16)';
+                ctx.fill();
+            }
+
+            w.text(ctx, nodes[i].at + '%', nx, y + 21, {
+                font: theme.font.tiny, align: 'center',
+                color: reached ? theme.color.accent : theme.color.sub
+            });
+            w.text(ctx, nodes[i].label, nx, y + 35, {
+                font: theme.font.tiny, align: 'center', color: theme.color.sub
+            });
+        }
+    }
+
     function drawSwatch(ctx, rect, index, left) {
         var color = s.level.palette[index];
         var selected = s.selectedColor === index;
         var empty = left <= 0;
+        var cx = rect.x + rect.w / 2;
+        var cy = rect.y + rect.h / 2;
+        var r = rect.w / 2 - 4;
 
         if (selected) {
-            w.roundRectPath(ctx, rect.x - 3, rect.y - 3, rect.w + 6, rect.h + 6, (rect.w + 6) / 2 + 2);
+            // 选中：白色圆片 + 红墨线环，豆子略微放大
+            ctx.beginPath();
+            ctx.arc(cx, cy, r + 5, 0, Math.PI * 2);
+            ctx.fillStyle = theme.color.panel;
+            ctx.fill();
             ctx.strokeStyle = theme.color.accent;
             ctx.lineWidth = 2;
             ctx.stroke();
         }
 
-        ctx.beginPath();
-        ctx.arc(rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w / 2 - 1, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
+        var scale = selected ? 1.06 : 1;
+        if (empty) ctx.globalAlpha = 0.34;
+        bead.drawBead(ctx, cx, cy, r, color, { scale: scale, inkAlpha: 0.4 });
+        ctx.globalAlpha = 1;
 
         if (empty) {
+            // 这种颜色用完了：打勾（先描一圈白边，浅色豆上也看得清）
+            var jx = cx - 5.5, jy = cy + 0.5;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
             ctx.beginPath();
-            ctx.arc(rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w / 2 - 1, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(255,255,255,0.72)';
-            ctx.fill();
+            ctx.moveTo(jx, jy);
+            ctx.lineTo(jx + 4, jy + 4.5);
+            ctx.lineTo(jx + 11.5, jy - 5);
+            ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+            ctx.lineWidth = 4;
+            ctx.stroke();
+            ctx.strokeStyle = theme.color.accentDark;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.lineCap = 'butt';
+            ctx.lineJoin = 'miter';
         }
 
         // 剩余数量角标
         if (left > 0) {
             ctx.beginPath();
-            ctx.arc(rect.x + rect.w - 4, rect.y + rect.h - 4, 8, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(0,0,0,0.55)';
+            ctx.arc(rect.x + rect.w - 3, rect.y + rect.h - 3, 8.5, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(36,23,38,0.82)';
             ctx.fill();
-            w.text(ctx, String(left), rect.x + rect.w - 4, rect.y + rect.h - 3.5, {
+            ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            w.text(ctx, String(left), rect.x + rect.w - 3, rect.y + rect.h - 2.5, {
                 font: '9px sans-serif', align: 'center', color: '#FFFFFF'
             });
         }
@@ -2319,18 +2913,45 @@ window.__defs["src/ui/screens/settle.js"] = function (module, exports, require) 
 'use strict';
 
 var theme = require('../../render/theme.js');
+var bead = require('../../render/bead.js');
 var w = require('../widgets.js');
 var config = require('../../config.js');
 var platform = require('../../platform/tt.js');
 
 /**
  * 结算屏：揭晓成品 + 三个数据 + 分享 / 翻倍 / 下一张。
+ *
+ * 观感：面板 300ms 弹入，成品图按对角线波次落豆（每颗 180ms 的回弹），
+ * 让"揭晓"这一步有过程，而不是一下子出现。
  */
 module.exports = function (app) {
     var data = null;
     var rects = null;
     var doubled = false;
     var adTimer = 0;
+    var openedAt = 0;
+
+    var PANEL_IN_MS = 300;
+    var REVEAL_START = 200;
+    var REVEAL_STEP = 14;    // 每格波次间隔
+    var BEAD_IN_MS = 180;
+    var ANIM_MS = 1400;
+
+    function clamp01(v) {
+        return v < 0 ? 0 : (v > 1 ? 1 : v);
+    }
+
+    function easeOutCubic(p) {
+        var q = 1 - p;
+        return 1 - q * q * q;
+    }
+
+    function easeOutBack(p) {
+        var c1 = 1.6;
+        var c3 = c1 + 1;
+        var q = p - 1;
+        return 1 + c3 * q * q * q + c1 * q * q;
+    }
 
     function computeLayout() {
         var panelW = Math.min(app.W - 40, 330);
@@ -2341,15 +2962,15 @@ module.exports = function (app) {
         var padX = 22;
         var innerW = panelW - padX * 2;
 
-        var thumbSize = Math.min(154, innerW);
+        var thumbSize = Math.min(146, innerW);
 
         rects = {
             panel: { x: px, y: py, w: panelW, h: panelH },
-            thumb: { x: px + (panelW - thumbSize) / 2, y: py + 70, w: thumbSize, h: thumbSize },
-            share: { x: px + padX, y: py + 298, w: innerW, h: 44 },
-            doubleBtn: { x: px + padX, y: py + 350, w: (innerW - 10) / 2, h: 44 },
-            next: { x: px + padX + (innerW - 10) / 2 + 10, y: py + 350, w: (innerW - 10) / 2, h: 44 },
-            home: { x: px + padX, y: py + 402, w: innerW, h: 36 }
+            thumb: { x: px + (panelW - thumbSize) / 2, y: py + 84, w: thumbSize, h: thumbSize },
+            share: { x: px + padX, y: py + 302, w: innerW, h: 44 },
+            doubleBtn: { x: px + padX, y: py + 352, w: (innerW - 10) / 2, h: 44 },
+            next: { x: px + padX + (innerW - 10) / 2 + 10, y: py + 352, w: (innerW - 10) / 2, h: 44 },
+            home: { x: px + padX, y: py + 404, w: innerW, h: 36 }
         };
     }
 
@@ -2358,9 +2979,13 @@ module.exports = function (app) {
     }
 
     return {
+        needsFrames: false,
+
         enter: function (args) {
             data = args || {};
             doubled = false;
+            openedAt = Date.now();
+            this.needsFrames = true;
             computeLayout();
 
             // 结算完成后再弹插屏，避免打断"揭晓"的爽感
@@ -2375,16 +3000,41 @@ module.exports = function (app) {
                 clearTimeout(adTimer);
                 adTimer = 0;
             }
+            this.needsFrames = false;
         },
 
-        draw: function (ctx) {
+        onTick: function (t) {
+            var animating = (t - openedAt) < ANIM_MS;
+            if (animating !== this.needsFrames) app.invalidate();
+            this.needsFrames = animating;
+        },
+
+        draw: function (ctx, t) {
             if (!rects) return;
+
+            var now = t || Date.now();
 
             // 遮罩
             ctx.fillStyle = theme.color.mask;
             ctx.fillRect(0, 0, app.W, app.H);
 
-            w.panel(ctx, rects.panel, 20);
+            // 面板弹入
+            var pin = clamp01((now - openedAt) / PANEL_IN_MS);
+            var pScale = 0.94 + 0.06 * easeOutCubic(pin);
+            var panel = rects.panel;
+            var pcx = panel.x + panel.w / 2;
+            var pcy = panel.y + panel.h / 2;
+
+            ctx.save();
+            ctx.translate(pcx, pcy);
+            ctx.scale(pScale, pScale);
+            ctx.translate(-pcx, -pcy);
+
+            w.plate(ctx, panel, 20, {
+                shadowColor: 'rgba(20,14,24,0.34)',
+                shadowBlur: 26,
+                shadowOffsetY: 10
+            });
 
             var cx = app.W / 2;
             var top = rects.panel.y;
@@ -2394,11 +3044,11 @@ module.exports = function (app) {
             });
 
             var name = data.level && data.level.name ? data.level.name : '神秘图案';
-            w.text(ctx, '「' + name + '」', cx, top + 56, {
+            w.text(ctx, '「' + name + '」', cx, top + 60, {
                 font: theme.font.body, align: 'center', color: theme.color.sub
             });
 
-            drawThumbnail(ctx, rects.thumb, data.level);
+            drawThumbnail(ctx, rects.thumb, data.level, now);
 
             // 数据行
             var statY = top + 244;
@@ -2420,7 +3070,7 @@ module.exports = function (app) {
             }
 
             if (data.firstClear) {
-                w.text(ctx, '首次通关 · 已解锁图案名称', cx, top + 292, {
+                w.text(ctx, '首次通关 · 已解锁图案名称', cx, top + 286, {
                     font: theme.font.small, align: 'center', color: theme.color.gold
                 });
             }
@@ -2433,6 +3083,8 @@ module.exports = function (app) {
             });
             w.button(ctx, rects.next, hasNext() ? '下一张' : '回到首页', { style: 'primary' });
             w.button(ctx, rects.home, '返回首页', { style: 'plain' });
+
+            ctx.restore();
         },
 
         onTouchStart: function (p) {
@@ -2442,8 +3094,7 @@ module.exports = function (app) {
             if (w.hit(rects.home, p.x, p.y)) { app.go('home'); return; }
         },
 
-        onTouchEnd: function () {},
-        needsFrames: false
+        onTouchEnd: function () {}
     };
 
     function share() {
@@ -2472,22 +3123,61 @@ module.exports = function (app) {
         }
     }
 
-    function drawThumbnail(ctx, rect, level) {
+    function drawThumbnail(ctx, rect, level, now) {
         if (!level) return;
         var size = level.size;
         var cell = rect.w / size;
+        var round = cell >= 5.5;
 
-        w.fillRoundRect(ctx, rect.x - 6, rect.y - 6, rect.w + 12, rect.h + 12, 12, '#F2F0EC');
+        // 成品后面垫一层光，让揭晓更"亮"
+        if (typeof ctx.createRadialGradient === 'function') {
+            var g = ctx.createRadialGradient(
+                rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w * 0.2,
+                rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w * 0.95
+            );
+            g.addColorStop(0, 'rgba(255,255,255,0.95)');
+            g.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = g;
+            ctx.fillRect(rect.x - rect.w * 0.4, rect.y - rect.h * 0.4, rect.w * 1.8, rect.h * 1.8);
+        }
+
+        w.plate(ctx, {
+            x: rect.x - 7, y: rect.y - 7,
+            w: rect.w + 14, h: rect.h + 14
+        }, 12, {
+            fill: theme.color.board,
+            shadowColor: 'rgba(74,52,40,0.18)',
+            shadowBlur: 12,
+            shadowOffsetY: 4,
+            edge: 'rgba(36,23,38,0.16)'
+        });
 
         for (var i = 0; i < level.cells.length; i++) {
             var c = level.cells[i];
             if (c < 0) continue;
-            ctx.fillStyle = level.palette[c];
-            var x = rect.x + (i % size) * cell;
-            var y = rect.y + ((i / size) | 0) * cell;
-            // 加一点缝，像素感更像拼豆
-            var gap = cell > 3 ? 0.4 : 0;
-            ctx.fillRect(x + gap, y + gap, cell - gap, cell - gap);
+
+            var col = i % size;
+            var row = (i / size) | 0;
+            var color = level.palette[c];
+            if (!color) continue;
+
+            // 从左上到右下的波次
+            var delay = REVEAL_START + (col + row) * REVEAL_STEP;
+            var p = clamp01((now - openedAt - delay) / BEAD_IN_MS);
+            var s = 0.45 + 0.55 * easeOutBack(p);
+
+            if (round) {
+                bead.drawBead(ctx, rect.x + (col + 0.5) * cell, rect.y + (row + 0.5) * cell,
+                    cell * 0.46, color, { scale: s });
+            } else {
+                var half = cell * 0.5 * s;
+                ctx.fillStyle = color;
+                ctx.fillRect(
+                    rect.x + (col + 0.5) * cell - half,
+                    rect.y + (row + 0.5) * cell - half,
+                    half * 2, half * 2
+                );
+            }
         }
     }
 };
@@ -2498,6 +3188,7 @@ window.__defs["src/ui/widgets.js"] = function (module, exports, require) {
 'use strict';
 
 var theme = require('../render/theme.js');
+var bead = require('../render/bead.js');
 
 /** 兼容性更好的圆角矩形路径（部分小游戏基础库没有 ctx.roundRect） */
 function roundRectPath(ctx, x, y, w, h, r) {
@@ -2533,38 +3224,84 @@ function hit(rect, x, y) {
 }
 
 /**
+ * 卡片 / 板子：白底 + 墨线描边 + 一层暖色投影。
+ * 所有"浮在纸面上"的东西都用它，保证厚度一致。
+ */
+function plate(ctx, rect, radius, opts) {
+    var o = opts || {};
+    var rr = radius === undefined ? theme.radius.panel : radius;
+
+    ctx.save();
+    ctx.shadowColor = o.shadowColor || theme.shadow.soft;
+    ctx.shadowBlur = o.shadowBlur === undefined ? 16 : o.shadowBlur;
+    ctx.shadowOffsetY = o.shadowOffsetY === undefined ? 5 : o.shadowOffsetY;
+    fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, rr, o.fill || theme.color.panel);
+    ctx.restore();
+
+    if (o.edge !== false) {
+        strokeRoundRect(ctx, rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1, rr,
+            o.edge || theme.color.panelEdge, 1);
+    }
+}
+
+/**
  * 画按钮，并把它的可点击区域返回（屏幕坐标）。
  */
 function button(ctx, rect, label, opts) {
     var o = opts || {};
     var disabled = !!o.disabled;
     var style = o.style || 'primary';
+    var radius = o.radius || theme.radius.button;
 
     var bg = theme.color.accent;
     var fg = '#FFFFFF';
     var border = null;
+    var shadow = theme.shadow.accent;
 
     if (style === 'ghost') {
-        bg = 'rgba(255,255,255,0.9)';
+        bg = theme.color.panel;
         fg = theme.color.text;
         border = theme.color.line;
+        shadow = 'rgba(74,52,40,0.10)';
     } else if (style === 'plain') {
         bg = 'transparent';
         fg = theme.color.sub;
+        shadow = null;
     }
 
     if (disabled) {
-        bg = 'rgba(0,0,0,0.06)';
+        bg = 'rgba(36,23,38,0.06)';
         fg = theme.color.sub;
         border = null;
+        shadow = null;
     }
 
     ctx.save();
     if (bg !== 'transparent') {
-        fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, o.radius || theme.radius.button, bg);
+        if (shadow) {
+            ctx.shadowColor = shadow;
+            ctx.shadowBlur = 12;
+            ctx.shadowOffsetY = 3;
+        }
+        fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, radius, bg);
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+
+        // 顶部内高光 + 底部贴身暗边：两笔就很"实"
+        if (!disabled && style === 'primary') {
+            ctx.save();
+            roundRectPath(ctx, rect.x, rect.y, rect.w, rect.h, radius);
+            ctx.clip();
+            ctx.fillStyle = 'rgba(255,255,255,0.22)';
+            ctx.fillRect(rect.x, rect.y, rect.w, rect.h * 0.45);
+            ctx.fillStyle = 'rgba(0,0,0,0.10)';
+            ctx.fillRect(rect.x, rect.y + rect.h - rect.h * 0.16, rect.w, rect.h * 0.16);
+            ctx.restore();
+        }
     }
     if (border) {
-        strokeRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, o.radius || theme.radius.button, border, 1);
+        strokeRoundRect(ctx, rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1, radius, border, 1);
     }
     ctx.fillStyle = fg;
     ctx.font = o.font || theme.font.body;
@@ -2601,20 +3338,51 @@ function text(ctx, str, x, y, opts) {
 function panel(ctx, rect, radius) {
     var r = radius === undefined ? theme.radius.panel : radius;
     ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.10)';
+    ctx.shadowColor = theme.shadow.soft;
     ctx.shadowBlur = 16;
     ctx.shadowOffsetY = 6;
     fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, r, theme.color.panel);
     ctx.restore();
+    strokeRoundRect(ctx, rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1, r, theme.color.panelEdge, 1);
 }
 
-/** 进度条 */
-function progressBar(ctx, rect, value, color) {
+/** 深色胶囊（揭晓横幅） */
+function pill(ctx, rect, color, opts) {
+    var o = opts || {};
     var r = rect.h / 2;
-    fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, r, 'rgba(0,0,0,0.07)');
-    var w = Math.max(0, Math.min(1, value)) * rect.w;
+    ctx.save();
+    if (o.shadow !== false) {
+        ctx.shadowColor = 'rgba(36,23,38,0.28)';
+        ctx.shadowBlur = 18;
+        ctx.shadowOffsetY = 6;
+    }
+    fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, r, color || 'rgba(36,23,38,0.88)');
+    ctx.restore();
+    strokeRoundRect(ctx, rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1, r, 'rgba(255,255,255,0.14)', 1);
+}
+
+/** 进度条：墨线描边的凹槽 + 圆头填充 + 末端一颗小豆 */
+function progressBar(ctx, rect, value, color) {
+    var p = Math.max(0, Math.min(1, value));
+    var r = rect.h / 2;
+
+    fillRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, r, 'rgba(36,23,38,0.08)');
+    strokeRoundRect(ctx, rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1, r, 'rgba(36,23,38,0.10)', 1);
+
+    var w = p * rect.w;
     if (w > 0.5) {
-        fillRoundRect(ctx, rect.x, rect.y, Math.max(w, rect.h), rect.h, r, color || theme.color.accent);
+        var fillW = Math.max(w, rect.h);
+        fillRoundRect(ctx, rect.x, rect.y, fillW, rect.h, r, color || theme.color.accent);
+        if (rect.h >= 5) {
+            fillRoundRect(ctx, rect.x + 1, rect.y + 1, Math.max(1, fillW - 2), rect.h * 0.4, rect.h * 0.2, 'rgba(255,255,255,0.26)');
+        }
+
+        // 末端豆子：进度长到哪，豆子就跟到哪
+        if (p > 0.02 && p < 0.995) {
+            bead.drawBead(ctx, rect.x + w, rect.y + rect.h / 2, rect.h * 0.78, color || theme.color.accent, {
+                hole: false, inkAlpha: 0.35
+            });
+        }
     }
 }
 
@@ -2631,9 +3399,11 @@ module.exports = {
     fillRoundRect: fillRoundRect,
     strokeRoundRect: strokeRoundRect,
     hit: hit,
+    plate: plate,
     button: button,
     text: text,
     panel: panel,
+    pill: pill,
     progressBar: progressBar,
     formatTime: formatTime
 };

@@ -1,6 +1,7 @@
 'use strict';
 
 var theme = require('../../render/theme.js');
+var bead = require('../../render/bead.js');
 var w = require('../widgets.js');
 var config = require('../../config.js');
 var platform = require('../../platform/tt.js');
@@ -18,10 +19,11 @@ module.exports = function (app) {
 
     var dragging = false;
     var lastCell = -1;
-    var banner = { text: '', until: 0 };
+    var banner = { text: '', until: 0, at: 0 };
     var lastSecond = -1;
     var finishing = false;
     var settleTimer = 0;
+    var paletteColors = [];    // 本关真正用到的颜色下标（0 颗的颜色不放出来）
 
     // ———————————————————— 布局 ————————————————————
 
@@ -32,35 +34,63 @@ module.exports = function (app) {
         var back = { x: 10, y: topY, w: 44, h: 32 };
         var timerW = 62;
         var barX = back.x + back.w + 8;
-        var bar = { x: barX, y: topY + 13, w: Math.max(40, app.W - barX - pad - timerW), h: 6 };
+        var bar = { x: barX, y: topY + 12, w: Math.max(40, app.W - barX - pad - timerW), h: 8 };
         var timer = { x: app.W - pad - timerW, y: topY, w: timerW, h: 32 };
 
         var gridTop = topY + back.h + 16;
         var toolbarY = app.H - app.safeBottom - 56;
-        var reserve = 176;   // 调色盘 + 工具栏预留
-        var side = Math.min(app.W - pad * 2, app.H - gridTop - app.safeBottom - reserve);
-        side = Math.max(140, side);
+        var widthSide = app.W - pad * 2;
 
-        var gridRect = { x: (app.W - side) / 2, y: gridTop, w: side, h: side };
-
-        var paletteTop = gridRect.y + side + 16;
-        var paletteAvail = toolbarY - 10 - paletteTop;
-
-        var n = s.level.palette.length;
+        // 从上往下排：板子 → 横幅槽 → 调色盘 → 揭晓里程条 → 工具栏
+        var n = paletteColors.length;
         if (!s.hintDots) n += 1;   // 神秘模式多一个"显示颜色"按钮位
-        var sw = 40;
-        var gap = 10;
-        var cols = Math.max(1, Math.floor((app.W - pad * 2 + gap) / (sw + gap)));
-        var rows = Math.ceil(n / cols);
 
-        // 一行装不下就缩色块
-        while (rows * (sw + gap) > paletteAvail && sw > 26 && cols > 1) {
+        var bannerSlot = { gap: 8, h: 40 };
+        var bannerBlock = bannerSlot.gap + bannerSlot.h;
+        var paletteGap = 14;
+        var mileBlock = 18 + 54;   // 间距 + 高
+
+        var sw = 46;
+        var gap = 12;
+        var cols = Math.max(1, Math.floor((widthSide + gap) / (sw + gap)));
+        var rows = Math.ceil(n / cols);
+        var paletteH = rows * (sw + gap);
+
+        var bottomLimit = toolbarY - 10;
+        var room = function () {
+            return bottomLimit - gridTop - bannerBlock - paletteGap - paletteH - mileBlock;
+        };
+        var side = Math.max(140, Math.min(widthSide, room()));
+
+        // 竖直空间不够：先缩色块，让板子吃满宽度
+        while (room() < widthSide && sw > 30) {
             sw -= 4;
-            cols = Math.max(1, Math.floor((app.W - pad * 2 + gap) / (sw + gap)));
+            cols = Math.max(1, Math.floor((widthSide + gap) / (sw + gap)));
             rows = Math.ceil(n / cols);
+            paletteH = rows * (sw + gap);
+            side = Math.max(140, Math.min(widthSide, room()));
         }
 
-        var paletteRect = { x: pad, y: paletteTop, w: app.W - pad * 2, h: rows * (sw + gap) };
+        // 还挤就先撤掉里程条
+        var showMile = bottomLimit - (gridTop + side + bannerBlock + paletteGap + paletteH) >= mileBlock;
+        if (!showMile) {
+            mileBlock = 0;
+            side = Math.max(140, Math.min(widthSide, room()));
+        }
+
+        var gridRect = { x: (app.W - side) / 2, y: gridTop, w: side, h: side };
+        var bannerRect = {
+            x: pad, y: gridRect.y + side + bannerSlot.gap,
+            w: widthSide, h: bannerSlot.h
+        };
+        var paletteRect = {
+            x: pad, y: bannerRect.y + bannerSlot.h + paletteGap,
+            w: widthSide, h: paletteH
+        };
+        var mileRect = showMile ? {
+            x: pad, y: paletteRect.y + paletteH + 18,
+            w: widthSide, h: 54
+        } : null;
 
         var btnW = (app.W - pad * 2 - 20) / 3;
         var toolbar = {
@@ -73,7 +103,7 @@ module.exports = function (app) {
 
         layoutRects = {
             back: back, bar: bar, timer: timer,
-            grid: gridRect, palette: paletteRect,
+            grid: gridRect, banner: bannerRect, palette: paletteRect, mile: mileRect,
             swatch: sw, gap: gap, cols: cols,
             toolbar: toolbar
         };
@@ -113,6 +143,16 @@ module.exports = function (app) {
         app.invalidate();
     }
 
+    /** 本关实际用到的颜色（生图工具偶尔会留下 0 颗的颜色，不放出来占位） */
+    function buildPaletteColors() {
+        paletteColors = [];
+        var counts = s.level.countsByColor;
+        for (var i = 0; i < counts.length; i++) {
+            if (counts[i] > 0) paletteColors.push(i);
+        }
+        if (!paletteColors.length) paletteColors.push(0);
+    }
+
     // ———————————————————— 玩法动作 ————————————————————
 
     function fillAt(p) {
@@ -125,7 +165,7 @@ module.exports = function (app) {
         var res = gridKit.fill(s.grid, idx, s.selectedColor);
 
         if (res.ok) {
-            renderer.paintCell(s.grid, idx);
+            renderer.popCell(idx, Date.now());
             s.moves++;
             if (app.save.get().settings.vibrate) platform.vibrateShort('light');
 
@@ -150,12 +190,13 @@ module.exports = function (app) {
         var stage = sessionKit.checkReveal(s);
         if (!stage) return;
         var pct = Math.round(gridKit.progress(s.grid) * 100);
+        var now = Date.now();
         if (s.revealStage === 1) {
-            banner = { text: pct + '% · 好像看出点什么了', until: Date.now() + 1500 };
+            banner = { text: pct + '% · 好像看出点什么了', until: now + 1500, at: now };
         } else if (s.revealStage === 2) {
-            banner = { text: pct + '% · 猜到了吗？', until: Date.now() + 1500 };
+            banner = { text: pct + '% · 猜到了吗？', until: now + 1500, at: now };
         } else {
-            banner = { text: '100% · 全部拼完！', until: Date.now() + 1800 };
+            banner = { text: '100% · 全部拼完！', until: now + 1800, at: now };
         }
     }
 
@@ -163,6 +204,7 @@ module.exports = function (app) {
         if (finishing) return;
         finishing = true;
         sessionKit.finish(s);
+        renderer.celebrate(Date.now());
 
         var ms = sessionKit.elapsedMs(s);
         var rec = app.save.recordWin(s.level.id, ms, s.moves);
@@ -216,8 +258,9 @@ module.exports = function (app) {
             s.adUsed.autoFill = true;
 
             var idxs = gridKit.autoFill(s.grid, config.gameplay.autoFillCount);
+            var now = Date.now();
             for (var i = 0; i < idxs.length; i++) {
-                renderer.paintCell(s.grid, idxs[i]);
+                renderer.popCell(idxs[i], now, i * 55);
                 renderer.flash(idxs[i], 900, '76,125,240');
             }
             checkReveal();
@@ -276,6 +319,7 @@ module.exports = function (app) {
 
             s = sessionKit.create(level, { hintDots: settings.hintDots });
             s._index = index;
+            buildPaletteColors();
 
             renderer = new GridRenderer(level, { hintDots: s.hintDots, dpr: app.dpr });
 
@@ -284,7 +328,8 @@ module.exports = function (app) {
             finishing = false;
             lastSecond = -1;
             settleTimer = 0;
-            banner = { text: '', until: 0 };
+            banner = { text: '', until: 0, at: 0 };
+            this.needsFrames = false;
 
             computeLayout();
             selectColor(firstPlayableColor(remaining()));
@@ -313,7 +358,11 @@ module.exports = function (app) {
         onTick: function (t) {
             if (!s) return;
 
-            var animating = banner.until > t;
+            // 落子动画播完的豆子在这里提交进 ink 层
+            renderer.step(t);
+
+            var animating = banner.until > t || renderer.busy(t);
+            if (animating !== this.needsFrames) app.invalidate();
             this.needsFrames = animating;
 
             var sec = Math.floor(sessionKit.elapsedMs(s) / 1000);
@@ -342,20 +391,51 @@ module.exports = function (app) {
                 font: theme.font.small, color: theme.color.sub
             });
 
-            // —— 网格 ——
+            // —— 网格（外面套一层"拼豆板"） ——
+            var bp = theme.space.boardPad;
+            w.plate(ctx, {
+                x: L.grid.x - bp, y: L.grid.y - bp,
+                w: L.grid.w + bp * 2, h: L.grid.h + bp * 2
+            }, 14, {
+                fill: theme.color.board,
+                shadowColor: theme.shadow.lifted,
+                shadowBlur: 20,
+                shadowOffsetY: 8,
+                edge: 'rgba(36,23,38,0.16)'
+            });
+
             renderer.draw(ctx, s_.grid, t);
 
-            // —— 调色盘 ——
+            // —— 调色盘：垫一层白色托盘（贴着色块，别拉成一条长白条） ——
             var rem = remaining();
-            for (var i = 0; i < s_.level.palette.length; i++) {
-                drawSwatch(ctx, swatchRect(i), i, rem[i]);
+            var usedCols = Math.min(L.cols, paletteColors.length + (s_.hintDots ? 0 : 1));
+            var trayW = usedCols * (L.swatch + L.gap) - L.gap + 24;
+            var tray = {
+                x: (app.W - trayW) / 2,
+                y: L.palette.y - 8,
+                w: trayW,
+                h: L.palette.h - L.gap + 16
+            };
+            w.plate(ctx, tray, 16, {
+                fill: theme.color.panel,
+                shadowColor: theme.shadow.soft,
+                shadowBlur: 12,
+                shadowOffsetY: 4,
+                edge: 'rgba(36,23,38,0.08)'
+            });
+
+            for (var pi = 0; pi < paletteColors.length; pi++) {
+                var ci = paletteColors[pi];
+                drawSwatch(ctx, swatchRect(pi), ci, rem[ci]);
             }
             if (!s_.hintDots) {
-                var r = swatchRect(s_.level.palette.length);
-                w.button(ctx, r, '显色', {
+                w.button(ctx, swatchRect(paletteColors.length), '显色', {
                     style: 'ghost', font: theme.font.small, radius: 10, badge: 'AD'
                 });
             }
+
+            // —— 揭晓里程：让玩家知道 30% / 60% / 100% 各会发生什么 ——
+            if (L.mile) drawMilestones(ctx, L.mile, pct);
 
             // —— 工具栏 ——
             w.button(ctx, L.toolbar.hint, s_.adUsed.hint ? '提示已用' : '提示', {
@@ -370,18 +450,28 @@ module.exports = function (app) {
             });
             w.button(ctx, L.toolbar.reset, '重来', { style: 'ghost' });
 
-            // —— 揭晓横幅 ——
+            // —— 揭晓横幅：落在板子下方的专属槽位，不挡刚拼出来的画 ——
             if (banner.until > t) {
                 var alpha = Math.min(1, (banner.until - t) / 320);
+                var bp2 = Math.min(1, (t - banner.at) / 240);
+                var pop = 0.88 + 0.12 * (1 - Math.pow(1 - bp2, 3)) + 0.035 * Math.sin(bp2 * Math.PI);
                 var bw = Math.min(app.W - 64, 300);
-                var bh = 44;
+                var bh = L.banner.h;
                 var bx = (app.W - bw) / 2;
-                var by = L.grid.y + L.grid.h / 2 - bh / 2;
+                var by = L.banner.y;
+                var cx0 = app.W / 2;
+                var cy0 = by + bh / 2;
+
                 ctx.save();
                 ctx.globalAlpha = alpha;
-                w.fillRoundRect(ctx, bx, by, bw, bh, 22, 'rgba(24,24,30,0.82)');
-                w.text(ctx, banner.text, app.W / 2, by + bh / 2 + 0.5, {
-                    font: theme.font.num, align: 'center', color: '#FFFFFF'
+                ctx.translate(cx0, cy0);
+                ctx.scale(pop, pop);
+                ctx.translate(-cx0, -cy0);
+
+                w.pill(ctx, { x: bx, y: by, w: bw, h: bh }, 'rgba(36,23,38,0.90)');
+                bead.drawBead(ctx, bx + 24, cy0, 6, theme.color.gold, { hole: false, inkAlpha: 0.3 });
+                w.text(ctx, banner.text, app.W / 2 + 6, cy0 + 0.5, {
+                    font: theme.font.num, align: 'center', color: '#FFF8EC'
                 });
                 ctx.restore();
             }
@@ -400,14 +490,13 @@ module.exports = function (app) {
             if (w.hit(layoutRects.toolbar.reset, p.x, p.y)) { doReset(); return; }
 
             // 调色盘
-            var n = s.level.palette.length;
-            for (var i = 0; i < n; i++) {
+            for (var i = 0; i < paletteColors.length; i++) {
                 if (w.hit(swatchRect(i), p.x, p.y)) {
-                    selectColor(i);
+                    selectColor(paletteColors[i]);
                     return;
                 }
             }
-            if (!s.hintDots && w.hit(swatchRect(n), p.x, p.y)) {
+            if (!s.hintDots && w.hit(swatchRect(paletteColors.length), p.x, p.y)) {
                 doRevealDots();
                 return;
             }
@@ -431,37 +520,111 @@ module.exports = function (app) {
         }
     };
 
+    /**
+     * 揭晓里程：30% / 60% / 100% 三个节点。
+     * 让"拼完才知道"的节奏先被看见，也给下半屏一点内容。
+     */
+    function drawMilestones(ctx, rect, pct) {
+        var nodes = [
+            { at: 30, label: '露轮廓' },
+            { at: 60, label: '看出大概' },
+            { at: 100, label: '全揭晓' }
+        ];
+        var padX = 28;
+        var y = rect.y + 15;
+        var x0 = rect.x + padX;
+        var span = rect.w - padX * 2;
+
+        w.fillRoundRect(ctx, x0, y - 1.5, span, 3, 1.5, 'rgba(36,23,38,0.09)');
+        var fillW = span * Math.min(1, pct / 100);
+        if (fillW > 2) {
+            w.fillRoundRect(ctx, x0, y - 1.5, fillW, 3, 1.5, 'rgba(255,91,91,0.5)');
+        }
+
+        for (var i = 0; i < nodes.length; i++) {
+            var nx = x0 + span * (nodes[i].at / 100);
+            var reached = pct >= nodes[i].at;
+
+            if (reached) {
+                bead.drawBead(ctx, nx, y, 8, theme.color.accent, { hole: false });
+            } else {
+                ctx.beginPath();
+                ctx.arc(nx, y, 8, 0, Math.PI * 2);
+                ctx.fillStyle = theme.color.panel;
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(36,23,38,0.18)';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.arc(nx, y, 3, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(36,23,38,0.16)';
+                ctx.fill();
+            }
+
+            w.text(ctx, nodes[i].at + '%', nx, y + 21, {
+                font: theme.font.tiny, align: 'center',
+                color: reached ? theme.color.accent : theme.color.sub
+            });
+            w.text(ctx, nodes[i].label, nx, y + 35, {
+                font: theme.font.tiny, align: 'center', color: theme.color.sub
+            });
+        }
+    }
+
     function drawSwatch(ctx, rect, index, left) {
         var color = s.level.palette[index];
         var selected = s.selectedColor === index;
         var empty = left <= 0;
+        var cx = rect.x + rect.w / 2;
+        var cy = rect.y + rect.h / 2;
+        var r = rect.w / 2 - 4;
 
         if (selected) {
-            w.roundRectPath(ctx, rect.x - 3, rect.y - 3, rect.w + 6, rect.h + 6, (rect.w + 6) / 2 + 2);
+            // 选中：白色圆片 + 红墨线环，豆子略微放大
+            ctx.beginPath();
+            ctx.arc(cx, cy, r + 5, 0, Math.PI * 2);
+            ctx.fillStyle = theme.color.panel;
+            ctx.fill();
             ctx.strokeStyle = theme.color.accent;
             ctx.lineWidth = 2;
             ctx.stroke();
         }
 
-        ctx.beginPath();
-        ctx.arc(rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w / 2 - 1, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
+        var scale = selected ? 1.06 : 1;
+        if (empty) ctx.globalAlpha = 0.34;
+        bead.drawBead(ctx, cx, cy, r, color, { scale: scale, inkAlpha: 0.4 });
+        ctx.globalAlpha = 1;
 
         if (empty) {
+            // 这种颜色用完了：打勾（先描一圈白边，浅色豆上也看得清）
+            var jx = cx - 5.5, jy = cy + 0.5;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
             ctx.beginPath();
-            ctx.arc(rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w / 2 - 1, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(255,255,255,0.72)';
-            ctx.fill();
+            ctx.moveTo(jx, jy);
+            ctx.lineTo(jx + 4, jy + 4.5);
+            ctx.lineTo(jx + 11.5, jy - 5);
+            ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+            ctx.lineWidth = 4;
+            ctx.stroke();
+            ctx.strokeStyle = theme.color.accentDark;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.lineCap = 'butt';
+            ctx.lineJoin = 'miter';
         }
 
         // 剩余数量角标
         if (left > 0) {
             ctx.beginPath();
-            ctx.arc(rect.x + rect.w - 4, rect.y + rect.h - 4, 8, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(0,0,0,0.55)';
+            ctx.arc(rect.x + rect.w - 3, rect.y + rect.h - 3, 8.5, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(36,23,38,0.82)';
             ctx.fill();
-            w.text(ctx, String(left), rect.x + rect.w - 4, rect.y + rect.h - 3.5, {
+            ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            w.text(ctx, String(left), rect.x + rect.w - 3, rect.y + rect.h - 2.5, {
                 font: '9px sans-serif', align: 'center', color: '#FFFFFF'
             });
         }

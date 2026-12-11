@@ -1,6 +1,7 @@
 'use strict';
 
 var theme = require('../../render/theme.js');
+var bead = require('../../render/bead.js');
 var w = require('../widgets.js');
 var config = require('../../config.js');
 
@@ -84,13 +85,22 @@ module.exports = function (app) {
         draw: function (ctx) {
             var W = app.W;
 
-            // 标题
-            w.text(ctx, config.productName, W / 2, app.safeTop + 42, {
+            drawBackdrop(ctx);
+
+            // 标题上方的小豆子装饰，把"拼豆"这件事先摆出来
+            var deco = ['#FF5B5B', '#F0A32E', '#4C7DF0'];
+            for (var d = 0; d < deco.length; d++) {
+                bead.drawBead(ctx, W / 2 + (d - 1) * 20, app.safeTop + 16, 6, deco[d], {
+                    scale: d === 1 ? 1.12 : 1
+                });
+            }
+
+            w.text(ctx, config.productName, W / 2, app.safeTop + 44, {
                 font: theme.font.title,
                 align: 'center',
                 color: theme.color.text
             });
-            w.text(ctx, '拼到最后一颗才知道是什么', W / 2, app.safeTop + 68, {
+            w.text(ctx, '拼到最后一颗才知道是什么', W / 2, app.safeTop + 70, {
                 font: theme.font.small,
                 align: 'center',
                 color: theme.color.sub
@@ -102,12 +112,12 @@ module.exports = function (app) {
 
             // 进度条
             var barW = W - 96;
-            w.progressBar(ctx, { x: 48, y: app.safeTop + 84, w: barW, h: 6 }, total ? done / total : 0);
+            w.progressBar(ctx, { x: 48, y: app.safeTop + 86, w: barW, h: 7 }, total ? done / total : 0);
 
-            w.text(ctx, '已完成 ' + done + ' / ' + total, 20, app.safeTop + 106, {
+            w.text(ctx, '已完成 ' + done + ' / ' + total, 20, app.safeTop + 108, {
                 font: theme.font.small, color: theme.color.sub
             });
-            w.text(ctx, '金币 ' + coins, W - 20, app.safeTop + 106, {
+            w.text(ctx, '金币 ' + coins, W - 20, app.safeTop + 108, {
                 font: theme.font.small, color: theme.color.gold, align: 'right'
             });
 
@@ -126,6 +136,19 @@ module.exports = function (app) {
                 drawCard(ctx, rect, app.levels[i], i);
             }
             ctx.restore();
+
+            // 关卡不多时下面会空出一大块，用一张"怎么玩"的小卡片撑住
+            var listBottom = vp.top + app.levels.length * (cardHeight() + cardGap()) - state.scroll;
+            var roomBelow = app.H - bottomBarHeight() - 16 - listBottom;
+            if (roomBelow >= 108) {
+                drawTips(ctx, {
+                    x: theme.space.page,
+                    y: listBottom + 12,
+                    w: app.W - theme.space.page * 2,
+                    h: Math.min(96, roomBelow - 12)
+                });
+                drawOrnament(ctx, listBottom + 124, app.H - bottomBarHeight() - 24);
+            }
 
             // 继续按钮
             if (state.continueRect) {
@@ -171,31 +194,136 @@ module.exports = function (app) {
         }
     };
 
+    /** 顶部一层很淡的暖光，避免整屏一个平色 */
+    function drawBackdrop(ctx) {
+        if (typeof ctx.createRadialGradient !== 'function') return;
+        var g = ctx.createRadialGradient(
+            app.W / 2, app.safeTop + 30, 8,
+            app.W / 2, app.safeTop + 30, app.W * 0.95
+        );
+        g.addColorStop(0, 'rgba(255,255,255,0.85)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, app.W, app.H);
+    }
+
+    /**
+     * 背景装饰：用豆子排一个问号。
+     * 名字叫"拼完才知道"，上半屏全是已知的关卡，下半屏空着就用问号填，
+     * 透明度压到很低，只当纹理。
+     */
+    function drawOrnament(ctx, top, bottom) {
+        var shape = [
+            '.###.',
+            '##.##',
+            '....#',
+            '...#.',
+            '..#..',
+            '..#..',
+            '.....',
+            '..#..'
+        ];
+        var step = 15;
+        var h = shape.length * step;
+        if (bottom - top < h + 16) return;
+
+        var ox = (app.W - 5 * step) / 2;
+        var oy = top + (bottom - top - h) / 2;
+
+        ctx.save();
+        ctx.globalAlpha = 0.3;
+        for (var r = 0; r < shape.length; r++) {
+            for (var c = 0; c < shape[r].length; c++) {
+                if (shape[r].charAt(c) !== '#') continue;
+                bead.drawBead(ctx, ox + c * step + step / 2, oy + r * step + step / 2,
+                    step * 0.42, theme.color.accent, { hole: false, inkAlpha: 0.2 });
+            }
+        }
+        ctx.restore();
+    }
+
+    /** "怎么玩"小卡片：三行，每行一颗豆当项目符号 */
+    function drawTips(ctx, rect) {
+        var rows = [
+            { dot: theme.color.accent, text: '选颜色，在板上按住拖拽，连着填' },
+            { dot: theme.color.gold, text: '30% / 60% 分段揭晓，100% 才知道是什么' },
+            { dot: theme.color.accent2, text: '填错了会红一下，用「提示」救场' }
+        ];
+        w.plate(ctx, rect, theme.radius.card, {
+            fill: 'rgba(255,253,248,0.72)',
+            shadowColor: 'rgba(74,52,40,0.08)',
+            shadowBlur: 10,
+            shadowOffsetY: 3,
+            edge: 'rgba(36,23,38,0.08)'
+        });
+
+        var stepY = rect.h / rows.length;
+        for (var i = 0; i < rows.length; i++) {
+            var y = rect.y + stepY * (i + 0.5);
+            bead.drawBead(ctx, rect.x + 20, y, 5.5, rows[i].dot, { hole: false });
+            w.text(ctx, rows[i].text, rect.x + 36, y + 0.5, {
+                font: theme.font.small, color: theme.color.sub
+            });
+        }
+    }
+
     function drawCard(ctx, rect, level, index) {
         var done = app.save.isDone(level.id);
         var rec = app.save.getLevel(level.id);
 
-        w.panel(ctx, rect, 14);
+        w.plate(ctx, rect, theme.radius.card, {
+            shadowColor: theme.shadow.soft,
+            shadowBlur: 12,
+            shadowOffsetY: 3
+        });
 
-        // 序号
+        // 序号位：没通关是个"空板位"，通关了是一颗填好的红豆
         var cx = rect.x + 34;
         var cy = rect.y + rect.h / 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, 17, 0, Math.PI * 2);
-        ctx.fillStyle = done ? theme.color.accent : '#EFEDF3';
-        ctx.fill();
-        w.text(ctx, String(index + 1), cx, cy + 1, {
-            font: theme.font.num,
-            align: 'center',
-            color: done ? '#FFFFFF' : theme.color.sub
-        });
+        if (done) {
+            bead.drawBead(ctx, cx, cy, 15, theme.color.accent);
+            w.text(ctx, String(index + 1), cx, cy + 0.5, {
+                font: theme.font.num,
+                align: 'center',
+                color: '#FFFFFF'
+            });
+            bead.drawBead(ctx, cx + 12, cy - 12, 4, theme.color.gold, { hole: false });
+        } else {
+            ctx.beginPath();
+            ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+            ctx.fillStyle = theme.color.board;
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(36,23,38,0.18)';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            w.text(ctx, String(index + 1), cx, cy + 0.5, {
+                font: theme.font.num,
+                align: 'center',
+                color: theme.color.sub
+            });
+        }
 
         var title = done && level.name ? level.name : '第 ' + (index + 1) + ' 关';
         w.text(ctx, title, rect.x + 62, cy - 10, { font: theme.font.h1 });
-        w.text(ctx, level.size + '×' + level.size + ' · ' + level.palette.length + ' 色', rect.x + 62, cy + 12, {
+
+        var meta = level.size + '×' + level.size + ' · ' + level.palette.length + ' 色';
+        w.text(ctx, meta, rect.x + 62, cy + 12, {
             font: theme.font.small,
             color: theme.color.sub
         });
+
+        // 调色盘预览：这一关一共要用哪几种颜色
+        ctx.save();
+        ctx.font = theme.font.small;
+        var metaW = ctx.measureText ? ctx.measureText(meta).width : 70;
+        ctx.restore();
+        var dotX = rect.x + 62 + metaW + 12;
+        var maxDots = Math.min(level.palette.length, 6);
+        for (var s = 0; s < maxDots; s++) {
+            bead.drawBead(ctx, dotX + s * 12, cy + 12, 4, level.palette[s], {
+                hole: false, inkAlpha: 0.3
+            });
+        }
 
         if (done && rec && rec.bestMs) {
             w.text(ctx, w.formatTime(rec.bestMs), rect.x + rect.w - 18, cy, {

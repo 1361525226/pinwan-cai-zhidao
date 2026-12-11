@@ -228,10 +228,10 @@ const HTML = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="theme-color" content="#F6F4F0">
+<meta name="theme-color" content="#F4F0E6">
 <title>拼完才知道 · 抖音小游戏</title>
 <style>
-  html,body{margin:0;padding:0;height:100%;background:#F6F4F0;overflow:hidden;
+  html,body{margin:0;padding:0;height:100%;background:#F4F0E6;overflow:hidden;
     -webkit-tap-highlight-color:transparent;overscroll-behavior:none;}
   #stage{position:fixed;inset:0;}
   #hint{position:fixed;left:0;right:0;bottom:72px;text-align:center;font:11px/1.4 -apple-system,"PingFang SC",sans-serif;
