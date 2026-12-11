@@ -234,7 +234,7 @@ const HTML = `<!DOCTYPE html>
   html,body{margin:0;padding:0;height:100%;background:#F6F4F0;overflow:hidden;
     -webkit-tap-highlight-color:transparent;overscroll-behavior:none;}
   #stage{position:fixed;inset:0;}
-  #hint{position:fixed;left:0;right:0;bottom:6px;text-align:center;font:11px/1.4 -apple-system,"PingFang SC",sans-serif;
+  #hint{position:fixed;left:0;right:0;bottom:72px;text-align:center;font:11px/1.4 -apple-system,"PingFang SC",sans-serif;
     color:#B4B2BE;pointer-events:none;z-index:5;}
 </style>
 </head>

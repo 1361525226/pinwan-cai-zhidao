@@ -16,7 +16,7 @@ module.exports = function (app) {
 
     function computeLayout() {
         var panelW = Math.min(app.W - 40, 330);
-        var panelH = 436;
+        var panelH = 466;
         var px = (app.W - panelW) / 2;
         var py = Math.max(app.safeTop + 10, (app.H - panelH) / 2 - 10);
 
@@ -28,10 +28,10 @@ module.exports = function (app) {
         rects = {
             panel: { x: px, y: py, w: panelW, h: panelH },
             thumb: { x: px + (panelW - thumbSize) / 2, y: py + 70, w: thumbSize, h: thumbSize },
-            share: { x: px + padX, y: py + 268, w: innerW, h: 44 },
-            doubleBtn: { x: px + padX, y: py + 320, w: (innerW - 10) / 2, h: 44 },
-            next: { x: px + padX + (innerW - 10) / 2 + 10, y: py + 320, w: (innerW - 10) / 2, h: 44 },
-            home: { x: px + padX, y: py + 372, w: innerW, h: 36 }
+            share: { x: px + padX, y: py + 298, w: innerW, h: 44 },
+            doubleBtn: { x: px + padX, y: py + 350, w: (innerW - 10) / 2, h: 44 },
+            next: { x: px + padX + (innerW - 10) / 2 + 10, y: py + 350, w: (innerW - 10) / 2, h: 44 },
+            home: { x: px + padX, y: py + 402, w: innerW, h: 36 }
         };
     }
 

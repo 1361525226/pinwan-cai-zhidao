@@ -9,7 +9,7 @@
   html,body{margin:0;padding:0;height:100%;background:#F6F4F0;overflow:hidden;
     -webkit-tap-highlight-color:transparent;overscroll-behavior:none;}
   #stage{position:fixed;inset:0;}
-  #hint{position:fixed;left:0;right:0;bottom:6px;text-align:center;font:11px/1.4 -apple-system,"PingFang SC",sans-serif;
+  #hint{position:fixed;left:0;right:0;bottom:72px;text-align:center;font:11px/1.4 -apple-system,"PingFang SC",sans-serif;
     color:#B4B2BE;pointer-events:none;z-index:5;}
 </style>
 </head>
@@ -2334,7 +2334,7 @@ module.exports = function (app) {
 
     function computeLayout() {
         var panelW = Math.min(app.W - 40, 330);
-        var panelH = 436;
+        var panelH = 466;
         var px = (app.W - panelW) / 2;
         var py = Math.max(app.safeTop + 10, (app.H - panelH) / 2 - 10);
 
@@ -2346,10 +2346,10 @@ module.exports = function (app) {
         rects = {
             panel: { x: px, y: py, w: panelW, h: panelH },
             thumb: { x: px + (panelW - thumbSize) / 2, y: py + 70, w: thumbSize, h: thumbSize },
-            share: { x: px + padX, y: py + 268, w: innerW, h: 44 },
-            doubleBtn: { x: px + padX, y: py + 320, w: (innerW - 10) / 2, h: 44 },
-            next: { x: px + padX + (innerW - 10) / 2 + 10, y: py + 320, w: (innerW - 10) / 2, h: 44 },
-            home: { x: px + padX, y: py + 372, w: innerW, h: 36 }
+            share: { x: px + padX, y: py + 298, w: innerW, h: 44 },
+            doubleBtn: { x: px + padX, y: py + 350, w: (innerW - 10) / 2, h: 44 },
+            next: { x: px + padX + (innerW - 10) / 2 + 10, y: py + 350, w: (innerW - 10) / 2, h: 44 },
+            home: { x: px + padX, y: py + 402, w: innerW, h: 36 }
         };
     }
 
